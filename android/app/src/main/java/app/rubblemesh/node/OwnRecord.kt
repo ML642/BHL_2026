@@ -1,11 +1,14 @@
 package app.rubblemesh.node
 
+import android.os.SystemClock
+import app.rubblemesh.ble.BeaconSighting
 import app.rubblemesh.crypto.Signer
 import app.rubblemesh.data.CapturedPosition
 import app.rubblemesh.data.NodeStore
 import app.rubblemesh.data.OwnState
 import app.rubblemesh.protocol.Beacon
 import app.rubblemesh.protocol.Mode
+import app.rubblemesh.protocol.Neighbour
 import app.rubblemesh.protocol.NodeId
 import app.rubblemesh.protocol.NodeRecord
 import app.rubblemesh.protocol.Position
@@ -28,6 +31,8 @@ object BeaconFactory {
         val b = Beacon.builder(self, state.mode)
             .battery(battery.coerceIn(0, 100))
             .floor(floorFor(state.position, profile))
+            .dh(state.dhDm.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()))
+            .autoRelay(state.mode == Mode.RELAY && state.autoRelay)
             .minutesSinceTrigger(Beacon.minutesSince(state.createdAt, nowSeconds))
             .dataHash(dataHash)
             .hasProfile(hasProfile)
@@ -49,9 +54,23 @@ object BeaconFactory {
     }
 }
 
+/** Picks the BLE neighbours a node reports in its record for the HQ neighbour graph (SPEC §7). */
+object NeighbourSelector {
+    /** A node heard in the last minute counts as a neighbour. */
+    const val MAX_AGE_MS = 60_000L
+
+    fun select(sightings: Map<NodeId, BeaconSighting>, nowElapsedMs: Long = SystemClock.elapsedRealtime()): List<Neighbour> =
+        sightings.values
+            .filter { nowElapsedMs - it.elapsedMs <= MAX_AGE_MS }
+            .sortedByDescending { it.rssi }
+            .take(Neighbour.MAX_COUNT)
+            .map { Neighbour(it.beacon.nodeId, it.rssi) }
+}
+
 /**
  * Signs and stores this node's own record (SPEC §7). Call only for meaningful changes: mode, position capture,
- * profile save, battery crossing a 10 % boundary. Relays publish without the profile.
+ * profile save, battery crossing a 10 % boundary, a change in which neighbours it hears. Relays publish without
+ * the profile.
  */
 class OwnRecordPublisher(
     private val signer: Signer,
@@ -60,13 +79,20 @@ class OwnRecordPublisher(
 ) {
     private var lastVersion = store.record(signer.nodeId)?.record?.version ?: 0L
 
-    fun publish(state: OwnState, profile: ProfileV1?, sharedCiphertext: ByteArray?, battery: Int, nowSeconds: Long) {
+    fun publish(
+        state: OwnState,
+        profile: ProfileV1?,
+        sharedCiphertext: ByteArray?,
+        battery: Int,
+        nowSeconds: Long,
+        neighbours: List<Neighbour> = emptyList(),
+    ) {
         val ciphertext = if (state.mode == Mode.RELAY || sharedCiphertext == null) ByteArray(0) else sharedCiphertext
         val beacon = BeaconFactory.build(
             signer.nodeId, state, profile, battery, ByteArray(Protocol.DATA_HASH_SIZE), nowSeconds, ciphertext.isNotEmpty(),
         )
         val version = maxOf(nowMs(), lastVersion + 1)
-        val unsigned = NodeRecord.unsigned(version, state.createdAt, beacon, signer.publicKey, ciphertext)
+        val unsigned = NodeRecord.unsigned(version, state.createdAt, beacon, signer.publicKey, ciphertext, neighbours)
         store.upsertRecord(unsigned.withSignature(signer.sign(unsigned.signedBytes())).encode(), from = null)
         lastVersion = version
     }

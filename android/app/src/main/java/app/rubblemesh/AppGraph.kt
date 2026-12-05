@@ -1,6 +1,7 @@
 package app.rubblemesh
 
 import android.app.Application
+import android.os.SystemClock
 import app.rubblemesh.ble.SightingRegistry
 import app.rubblemesh.crypto.BundledKeys
 import app.rubblemesh.crypto.Ed25519Verifier
@@ -16,13 +17,16 @@ import app.rubblemesh.data.PrefsOwnStateStore
 import app.rubblemesh.data.ProfileRepository
 import app.rubblemesh.location.PositionCapture
 import app.rubblemesh.mesh.PeerView
+import app.rubblemesh.node.AutoRelay
 import app.rubblemesh.node.EventLog
+import app.rubblemesh.node.GuardStatus
 import app.rubblemesh.node.ModeController
 import app.rubblemesh.node.NodeActions
 import app.rubblemesh.node.Siren
 import app.rubblemesh.protocol.Mode
 import app.rubblemesh.protocol.NodeId
 import app.rubblemesh.sync.HqSync
+import app.rubblemesh.sync.MeshLinks
 import app.rubblemesh.ui.rescuer.VictimBoard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +68,9 @@ class AppGraph(app: Application) {
     /** Mirror of NearbyTransport's peers for the debug and allow-list screens. */
     val meshPeers = MutableStateFlow<List<PeerView>>(emptyList())
 
+    /** Guard mode state for the UI; written by GuardService. */
+    val guardStatus = MutableStateFlow(GuardStatus())
+
     /** Rescuer's own position, captured once per list visit or sync: no continuous GPS. */
     val rescuerPosition = MutableStateFlow<CapturedPosition?>(null)
 
@@ -77,6 +84,7 @@ class AppGraph(app: Application) {
         victims = {
             victimBoard.items(store.records.value, sightings.sightings.value, rescuerPosition.value, System.currentTimeMillis() / 1000)
         },
+        links = { MeshLinks.collect(store.records.value, sightings.sightings.value, self, SystemClock.elapsedRealtime()) },
         scope = scope,
     )
 
@@ -86,4 +94,7 @@ class AppGraph(app: Application) {
     }
 
     val actions = NodeActions(app, this)
+
+    /** S1: listens for SOS beacons while IDLE; registered for the whole process lifetime (SPEC §15.4). */
+    val autoRelay = AutoRelay(app, settings, ownState.state, EventLog::add).also { it.bind(scope) }
 }

@@ -23,6 +23,7 @@ import app.rubblemesh.mesh.NearbyTransport
 import app.rubblemesh.mesh.PeerPolicy
 import app.rubblemesh.protocol.Bytes
 import app.rubblemesh.protocol.Mode
+import app.rubblemesh.protocol.Neighbour
 import app.rubblemesh.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +61,7 @@ class NodeService : Service() {
     private lateinit var publisher: OwnRecordPublisher
 
     private val battery = MutableStateFlow(100)
+    private val neighbours = MutableStateFlow<List<Neighbour>>(emptyList())
     private val rescuerNearby = MutableStateFlow(false)
     private var rescuerTimeout: Job? = null
     private var plan: RadioPlan? = null
@@ -126,8 +128,15 @@ class NodeService : Service() {
             .onEach { (m, next) -> applyPlan(m, next) }
             .launchIn(scope)
 
+        // Neighbours for the HQ graph: only a change in WHO we hear re-signs the record, never RSSI jitter (SPEC §7).
+        combine(graph.sightings.sightings, minuteTicks()) { s, _ -> NeighbourSelector.select(s) }
+            .distinctUntilChanged { a, b -> a.map { it.nodeId }.toSet() == b.map { it.nodeId }.toSet() }
+            .debounce(NEIGHBOUR_DEBOUNCE_MS)
+            .onEach { neighbours.value = it }
+            .launchIn(scope)
+
         // Own record: re-signed only on meaningful changes (SPEC §7).
-        combine(state, graph.profiles.sharedCiphertext, battery.map { it / 10 }.distinctUntilChanged()) { s, ct, _ -> s to ct }
+        combine(state, graph.profiles.sharedCiphertext, battery.map { it / 10 }.distinctUntilChanged(), neighbours) { s, ct, _, _ -> s to ct }
             .onEach { (s, ct) -> publishOwnRecord(s, ct) }
             .launchIn(scope)
 
@@ -168,7 +177,7 @@ class NodeService : Service() {
 
     private fun publishOwnRecord(state: app.rubblemesh.data.OwnState, ciphertext: ByteArray?) {
         if (state.mode !in PUBLISHING_MODES) return
-        publisher.publish(state, graph.profiles.profile.value, ciphertext, battery.value, nowSeconds())
+        publisher.publish(state, graph.profiles.profile.value, ciphertext, battery.value, nowSeconds(), neighbours.value)
     }
 
     private fun updateBeacon(state: app.rubblemesh.data.OwnState, batteryPct: Int, hashHex: String) {
@@ -222,7 +231,8 @@ class NodeService : Service() {
         val (title, action) = when (mode) {
             Mode.SOS -> "SOS active — keep the phone with you" to "Cancel SOS / I'm rescued"
             Mode.BEACON_ONLY -> "Rescuers have your data — beacon only" to "I'm rescued"
-            Mode.RELAY -> "Relaying for people nearby" to "Stop relaying"
+            Mode.RELAY -> (if (graph.ownState.state.value.autoRelay) "Someone nearby sent SOS — relaying it" else "Relaying for people nearby") to
+                "Stop relaying"
             Mode.RESCUER -> "Rescuer mode" to "Stop"
             Mode.IDLE -> "RubbleMesh" to "Stop"
         }
@@ -246,6 +256,7 @@ class NodeService : Service() {
         private const val CHANNEL_ID = "node"
         private const val NOTIFICATION_ID = 1
         private const val HASH_DEBOUNCE_MS = 5_000L
+        private const val NEIGHBOUR_DEBOUNCE_MS = 10_000L
         private const val RESCUER_WINDOW_MS = 60_000L
         private val PUBLISHING_MODES = setOf(Mode.SOS, Mode.RELAY, Mode.BEACON_ONLY)
     }

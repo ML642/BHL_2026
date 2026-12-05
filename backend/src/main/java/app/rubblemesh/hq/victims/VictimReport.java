@@ -1,5 +1,6 @@
 package app.rubblemesh.hq.victims;
 
+import app.rubblemesh.hq.links.MeshLink;
 import java.util.List;
 
 /**
@@ -22,6 +23,7 @@ public record VictimReport(
         long observedAt,
         Integer lastRssi) {
 
-    public record SyncRequest(String rescuerId, long sentAt, List<VictimReport> victims) {
+    /** {@code links} is the RSSI neighbour graph (SPEC §13.1); absent in uploads from older apps. */
+    public record SyncRequest(String rescuerId, long sentAt, List<VictimReport> victims, List<MeshLink> links) {
     }
 }

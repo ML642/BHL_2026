@@ -1,15 +1,20 @@
 package app.rubblemesh.protocol;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 /**
- * Signed node record v1 (SPEC §7). Built unsigned by the owner, signed over {@link #signedBytes()},
+ * Signed node record v2 (SPEC §7). Built unsigned by the owner, signed over {@link #signedBytes()},
  * then gossiped. Every receiver checks {@link #isValid(SignatureVerifier)} before storing it.
  */
 public final class NodeRecord {
-    public static final int FORMAT = 1;
+    public static final int FORMAT = 2;
+    /** Bytes before the ciphertext. */
     public static final int HEADER_SIZE = 84;
-    public static final int MAX_SIZE = HEADER_SIZE + Protocol.MAX_CIPHERTEXT + Protocol.SIGNATURE_SIZE;
+    public static final int MAX_SIZE = HEADER_SIZE + Protocol.MAX_CIPHERTEXT
+            + 1 + Neighbour.MAX_COUNT * Neighbour.SIZE + Protocol.SIGNATURE_SIZE;
 
     private final NodeId nodeId;
     private final long version;
@@ -17,16 +22,18 @@ public final class NodeRecord {
     private final Beacon beacon;
     private final byte[] publicKey;
     private final byte[] ciphertext;
+    private final List<Neighbour> neighbours;
     private final byte[] signature;
 
     private NodeRecord(NodeId nodeId, long version, long createdAt, Beacon beacon, byte[] publicKey,
-                       byte[] ciphertext, byte[] signature) {
+                       byte[] ciphertext, List<Neighbour> neighbours, byte[] signature) {
         this.nodeId = nodeId;
         this.version = version;
         this.createdAt = createdAt;
         this.beacon = beacon;
         this.publicKey = publicKey;
         this.ciphertext = ciphertext;
+        this.neighbours = neighbours;
         this.signature = signature;
     }
 
@@ -36,21 +43,29 @@ public final class NodeRecord {
      * @param beacon    current beacon; its volatile fields are zeroed here
      */
     public static NodeRecord unsigned(long version, long createdAt, Beacon beacon, byte[] publicKey, byte[] ciphertext) {
+        return unsigned(version, createdAt, beacon, publicKey, ciphertext, Collections.emptyList());
+    }
+
+    /** @param neighbours BLE neighbours this node hears, at most {@link Neighbour#MAX_COUNT}, strongest first */
+    public static NodeRecord unsigned(long version, long createdAt, Beacon beacon, byte[] publicKey, byte[] ciphertext,
+                                      List<Neighbour> neighbours) {
         if (publicKey.length != Protocol.PUBLIC_KEY_SIZE) throw new IllegalArgumentException("public key must be 32 bytes");
         if (ciphertext.length > Protocol.MAX_CIPHERTEXT) throw new IllegalArgumentException("ciphertext too long");
+        if (neighbours.size() > Neighbour.MAX_COUNT) throw new IllegalArgumentException("too many neighbours");
         NodeId id = NodeId.fromPublicKey(publicKey);
         if (!id.equals(beacon.getNodeId())) throw new IllegalArgumentException("beacon nodeId does not match key");
-        return new NodeRecord(id, version, createdAt, beacon.snapshot(), publicKey.clone(), ciphertext.clone(), null);
+        return new NodeRecord(id, version, createdAt, beacon.snapshot(), publicKey.clone(), ciphertext.clone(),
+                Collections.unmodifiableList(new ArrayList<>(neighbours)), null);
     }
 
     public NodeRecord withSignature(byte[] signature) {
         if (signature.length != Protocol.SIGNATURE_SIZE) throw new IllegalArgumentException("signature must be 64 bytes");
-        return new NodeRecord(nodeId, version, createdAt, beacon, publicKey, ciphertext, signature.clone());
+        return new NodeRecord(nodeId, version, createdAt, beacon, publicKey, ciphertext, neighbours, signature.clone());
     }
 
-    /** Bytes {@code [0, 84 + ctLen)}: what the node key signs. */
+    /** Everything before the signature: what the node key signs. */
     public byte[] signedBytes() {
-        return new LeWriter(HEADER_SIZE + ciphertext.length)
+        LeWriter w = new LeWriter(HEADER_SIZE + ciphertext.length + 1 + neighbours.size() * Neighbour.SIZE)
                 .u8(FORMAT)
                 .bytes(nodeId.toBytes())
                 .i64(version)
@@ -59,7 +74,9 @@ public final class NodeRecord {
                 .bytes(publicKey, Protocol.PUBLIC_KEY_SIZE)
                 .u16(ciphertext.length)
                 .bytes(ciphertext)
-                .toByteArray();
+                .u8(neighbours.size());
+        for (Neighbour n : neighbours) w.bytes(n.getNodeId().toBytes()).i8(n.getRssi());
+        return w.toByteArray();
     }
 
     public byte[] encode() {
@@ -84,9 +101,14 @@ public final class NodeRecord {
         int ctLen = r.u16();
         if (ctLen > Protocol.MAX_CIPHERTEXT) throw new MalformedException("ciphertext too long");
         byte[] ciphertext = r.bytes(ctLen);
+        int count = r.u8();
+        if (count > Neighbour.MAX_COUNT) throw new MalformedException("too many neighbours");
+        List<Neighbour> neighbours = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) neighbours.add(new Neighbour(NodeId.of(r.bytes(NodeId.SIZE)), r.i8()));
         byte[] signature = r.bytes(Protocol.SIGNATURE_SIZE);
         r.expectEnd();
-        return new NodeRecord(id, version, createdAt, beacon, publicKey, ciphertext, signature);
+        return new NodeRecord(id, version, createdAt, beacon, publicKey, ciphertext,
+                Collections.unmodifiableList(neighbours), signature);
     }
 
     /** SPEC §7 validation: nodeId bound to the key, beacon belongs to the same node, signature valid. */
@@ -127,5 +149,10 @@ public final class NodeRecord {
 
     public boolean getHasProfile() {
         return ciphertext.length > 0;
+    }
+
+    /** BLE neighbours the owner heard when it signed this record (read-only). */
+    public List<Neighbour> getNeighbours() {
+        return neighbours;
     }
 }

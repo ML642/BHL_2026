@@ -30,13 +30,18 @@ class VectorsTest {
         v.put("nodeId_from_pubkey_0x11", NODE.getHex());
         v.put("beacon_sos", Bytes.toHex(beacon.encode()));
         v.put("beacon_relay_minimal", Bytes.toHex(Beacon.builder(NODE, Mode.RELAY).build().encode()));
+        v.put("beacon_relay_auto", Bytes.toHex(Beacon.builder(NODE, Mode.RELAY).autoRelay(true).build().encode()));
         v.put("profile", Bytes.toHex(Fixtures.sampleProfile().encode()));
         v.put("record", Bytes.toHex(NodeRecord.unsigned(1_764_939_512_345L, 1_764_939_000L, beacon, PUBLIC_KEY,
                 new byte[] {(byte) 0xaa, (byte) 0xbb}).withSignature(SIGNATURE).encode()));
+        v.put("record_with_neighbours", Bytes.toHex(NodeRecord.unsigned(1_764_939_512_345L, 0L,
+                Beacon.builder(NODE, Mode.RELAY).build(), PUBLIC_KEY, new byte[0],
+                Arrays.asList(new Neighbour(Fixtures.NODE_A, -61), new Neighbour(Fixtures.NODE_B, -87)))
+                .withSignature(SIGNATURE).encode()));
         v.put("command_downloaded", Bytes.toHex(Command.unsigned(COMMAND_ID, Command.Kind.DOWNLOADED, NODE,
                 1_764_939_000L, 1_764_939_600L, Fixtures.NODE_B).withSignature(SIGNATURE).encode()));
         v.put("endpoint_info", Bytes.toHex(new EndpointInfo(NODE, Mode.RELAY).encode()));
-        v.put("frame_hello", Bytes.toHex(new GossipFrame.Hello(1, NODE, Mode.SOS).encode()));
+        v.put("frame_hello", Bytes.toHex(new GossipFrame.Hello(Protocol.VERSION, NODE, Mode.SOS).encode()));
         v.put("frame_inventory", Bytes.toHex(new GossipFrame.Inventory(
                 Arrays.asList(new InventoryEntry(NODE, 1_764_939_512_345L)), Arrays.asList(COMMAND_ID)).encode()));
         v.put("data_hash", Bytes.toHex(DataHash.compute(

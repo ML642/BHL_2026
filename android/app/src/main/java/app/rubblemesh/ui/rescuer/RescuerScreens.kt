@@ -4,7 +4,20 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,9 +27,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -25,10 +39,16 @@ import app.rubblemesh.protocol.ProfileV1
 import app.rubblemesh.protocol.Tag
 import app.rubblemesh.sync.SyncStatus
 import app.rubblemesh.ui.components.BigButton
+import app.rubblemesh.ui.components.ButtonKind
+import app.rubblemesh.ui.components.Caption
+import app.rubblemesh.ui.components.IconCircleButton
+import app.rubblemesh.ui.components.Notice
+import app.rubblemesh.ui.components.Numeric
 import app.rubblemesh.ui.components.Palette
 import app.rubblemesh.ui.components.Panel
 import app.rubblemesh.ui.components.ScreenScaffold
 import app.rubblemesh.ui.components.SectionTitle
+import app.rubblemesh.ui.components.TagPill
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
@@ -53,22 +73,32 @@ fun ImportKeysScreen(shortId: String, onDebug: () -> Unit, onBack: () -> Unit, o
         val uri = imported
         if (uri == null) {
             Panel {
-                Text("1. Copy rescuer_bundle.json to this phone's Download folder.", fontSize = 18.sp)
-                Text("2. Tap the button and pick it.", fontSize = 18.sp)
+                Step(1, "Copy rescuer_bundle.json to this phone's Download folder.")
+                Step(2, "Tap the button and pick it.")
             }
-            BigButton("Choose key bundle", Palette.Relay) { picker.launch(arrayOf("application/json", "application/octet-stream", "*/*")) }
-            error?.let { Text(it, color = Palette.Warn, fontSize = 20.sp) }
+            BigButton("Choose key bundle") { picker.launch(arrayOf("application/json", "application/octet-stream", "*/*")) }
+            error?.let { Notice(it) }
         } else {
-            Panel(color = Palette.Safe) { Text("Keys imported", fontSize = 26.sp, fontWeight = FontWeight.Bold) }
-            Text("Delete the source file now so the private keys are not left in Downloads.", fontSize = 18.sp)
-            BigButton("Delete source file", Palette.Sos) {
+            Panel(stripe = Palette.Green) { Text("Keys imported", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+            Caption("Delete the source file now so the private keys are not left in Downloads.")
+            BigButton("Delete source file") {
                 val deleted = runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
                 error = if (deleted) null else "Could not delete. Delete it in the Files app."
                 imported = null
                 onBack()
             }
-            BigButton("Keep it (not recommended)", Palette.Gray, onClick = onBack)
+            BigButton("Keep it (not recommended)", ButtonKind.Secondary, onClick = onBack)
         }
+    }
+}
+
+@Composable
+private fun Step(n: Int, text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
+        Box(Modifier.size(32.dp).clip(CircleShape).background(Palette.RedTint), contentAlignment = Alignment.Center) {
+            Text("$n", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Palette.Red)
+        }
+        Text(text, fontSize = 18.sp, modifier = Modifier.weight(1f))
     }
 }
 
@@ -98,31 +128,29 @@ fun VictimListScreen(
         "Rescuer",
         shortId,
         onDebug = onDebug,
-        actions = { Text("⚙", fontSize = 32.sp, modifier = Modifier.clickable(onClick = onSettings)) },
+        actions = { IconCircleButton(Icons.Outlined.Settings, "Settings", onSettings) },
     ) {
         if (!ui.onDuty) {
-            BigButton("Start search", Palette.Safe, height = 96.dp) { onDuty(true) }
-            Text("Turns on the mesh and your rescuer beacon.", color = Palette.Muted, fontSize = 18.sp)
+            BigButton("Start search", height = 88.dp, fontSize = 24.sp) { onDuty(true) }
+            Caption("Turns on the mesh and your rescuer beacon.")
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BigButton(syncLabel(ui.sync), Palette.Relay, Modifier.weight(1f), height = 64.dp, onClick = onSync)
-            if (ui.onDuty) BigButton("Stop", Palette.Gray, Modifier.weight(0.5f), height = 64.dp) { onDuty(false) }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigButton(syncLabel(ui.sync), ButtonKind.Secondary, Modifier.weight(1f), height = 60.dp, fontSize = 18.sp, onClick = onSync)
+            if (ui.onDuty) BigButton("Stop", ButtonKind.Secondary, Modifier.weight(0.5f), height = 60.dp, fontSize = 18.sp) { onDuty(false) }
         }
-        (ui.sync as? SyncStatus.Failed)?.let { Text("Sync: ${it.reason}", color = Palette.Warn, fontSize = 16.sp) }
+        (ui.sync as? SyncStatus.Failed)?.let { Notice("Sync: ${it.reason}") }
         if (!ui.positionKnown) {
             // Victim positions are offsets inside a grid cell, resolved against ours (SPEC §5): no fix, no map.
-            Text(
+            Notice(
                 "Your position is unknown: victim positions and distances are hidden, HQ gets no map points. " +
                     "Turn on location and press Sync.",
-                color = Palette.Warn,
-                fontSize = 16.sp,
             )
         }
 
         val sos = ui.victims.filter { it.isSos }
         val relays = ui.victims.filter { !it.isSos }
         SectionTitle("Victims · ${sos.size}")
-        if (sos.isEmpty()) Text("No SOS received yet.", fontSize = 20.sp, color = Palette.Muted)
+        if (sos.isEmpty()) Caption("No SOS received yet.", Modifier.padding(start = 4.dp))
         sos.forEach { VictimCard(it, onOpen, onDownloaded, onFind, onRing) }
         if (relays.isNotEmpty()) {
             SectionTitle("Helpers relaying · ${relays.size}")
@@ -139,38 +167,69 @@ private fun VictimCard(
     onFind: (VictimItem) -> Unit,
     onRing: (VictimItem) -> Unit,
 ) {
-    Panel(Modifier.clickable { onOpen(v) }, color = if (v.downloaded) Palette.PanelMuted else Palette.Panel) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(v.nodeId.shortId, fontSize = 30.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
-            Text("score ${v.score}", fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (v.downloaded) Text("✓ downloaded", fontSize = 18.sp, color = Palette.Safe)
+    // Red stripe: still waiting for a download; green: rescuers have the data.
+    Panel(Modifier.clickable { onOpen(v) }, stripe = if (v.downloaded) Palette.Green else Palette.Red) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(v.nodeId.shortId, style = Numeric, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (v.downloaded) DownloadedMark()
+            Score(v.score)
         }
-        if (v.tags.isNotEmpty()) Text(v.tags.joinToString("  ") { tagLabel(it) }, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text(facts(v), fontSize = 18.sp)
+        Tags(v.tags)
+        Text(facts(v), fontSize = 18.sp, style = Numeric)
         Text(
             listOfNotNull(v.via?.let { "via $it" } ?: "direct", v.lastRssi?.let { "signal $it dBm" }, v.mode.label()).joinToString(" · "),
             fontSize = 16.sp,
             color = Palette.Muted,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // "Downloaded" is the longest label: a wider button keeps it on one line.
-            BigButton("Downloaded", Palette.Safe, Modifier.weight(1.6f), enabled = !v.downloaded, height = 56.dp, fontSize = 18.sp) {
+            BigButton("Downloaded", ButtonKind.Secondary, Modifier.weight(1.6f), enabled = !v.downloaded, height = 56.dp, fontSize = 17.sp) {
                 onDownloaded(v)
             }
-            BigButton("Find", Palette.Relay, Modifier.weight(1f), height = 56.dp, fontSize = 18.sp) { onFind(v) }
-            BigButton("Ring", Palette.Sos, Modifier.weight(1f), height = 56.dp, fontSize = 18.sp) { onRing(v) }
+            BigButton("Find", ButtonKind.Primary, Modifier.weight(1f), height = 56.dp, fontSize = 17.sp) { onFind(v) }
+            BigButton("Ring", ButtonKind.Secondary, Modifier.weight(1f), height = 56.dp, fontSize = 17.sp) { onRing(v) }
         }
     }
 }
 
 @Composable
+private fun Score(score: Int) {
+    Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 12.dp)) {
+        Text("$score", style = Numeric, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Palette.Red)
+        Text("score", fontSize = 13.sp, color = Palette.Muted)
+    }
+}
+
+@Composable
+private fun DownloadedMark() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.Check, contentDescription = null, tint = Palette.Green, modifier = Modifier.size(20.dp))
+        Text("downloaded", fontSize = 16.sp, color = Palette.Muted, modifier = Modifier.padding(start = 4.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Tags(tags: List<Tag>) {
+    if (tags.isEmpty()) return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        tags.forEach { TagPill(tagLabel(it)) }
+    }
+}
+
+@Composable
 private fun RelayRow(v: VictimItem) {
-    Panel(color = Palette.PanelMuted) {
-        Text(
-            "${v.nodeId.shortId} · relay · battery ${v.battery}%" + (v.via?.let { " · via $it" } ?: ""),
-            fontSize = 18.sp,
-            color = Palette.Muted,
-        )
+    val line = "${v.nodeId.shortId} · ${if (v.autoRelay) "auto-relay" else "relay"} · battery ${v.battery}%" +
+        (v.via?.let { " · via $it" } ?: "")
+    if (!v.autoRelay) {
+        // Helpers are secondary: a plain grey line, no card (SPEC §12).
+        Text(line, style = Numeric, fontSize = 17.sp, color = Palette.Muted, modifier = Modifier.padding(start = 4.dp))
+        return
+    }
+    // Woke by itself on an SOS: nobody pressed anything, so the owner may be hurt or unconscious.
+    Panel(stripe = Palette.Yellow) {
+        Text(line, style = Numeric, fontSize = 17.sp, color = Palette.Muted)
+        Text("Phone present, no SOS — owner may be unconscious", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -188,21 +247,26 @@ fun VictimDetailScreen(
 ) {
     ScreenScaffold(v?.nodeId?.shortId ?: "Victim", shortId, onBack = onBack, onDebug = onDebug) {
         if (v == null) {
-            Text("No longer in the list.", fontSize = 20.sp)
+            Caption("No longer in the list.")
             return@ScreenScaffold
         }
-        Panel {
-            Text("score ${v.score}", fontSize = 30.sp, fontWeight = FontWeight.Black)
-            if (v.tags.isNotEmpty()) Text(v.tags.joinToString("  ") { tagLabel(it) }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(facts(v), fontSize = 20.sp)
-            Text("SOS at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(v.createdAt * 1000))}", fontSize = 18.sp)
+        Panel(stripe = if (v.downloaded) Palette.Green else Palette.Red) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text("${v.score}", style = Numeric, fontSize = 44.sp, fontWeight = FontWeight.Bold, color = Palette.Red)
+                Text("score", fontSize = 16.sp, color = Palette.Muted, modifier = Modifier.padding(start = 8.dp, bottom = 8.dp))
+                Spacer(Modifier.weight(1f))
+                if (v.downloaded) DownloadedMark()
+            }
+            Tags(v.tags)
+            Text(facts(v), fontSize = 19.sp, style = Numeric)
+            Text("SOS at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(v.createdAt * 1000))}", fontSize = 16.sp, color = Palette.Muted)
         }
         ProfilePanel(v)
-        BigButton("Mark downloaded", Palette.Safe, enabled = !v.downloaded) { onDownloaded(v) }
-        BigButton("Find", Palette.Relay) { onFind(v) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BigButton("Ring", Palette.Sos, Modifier.weight(1f)) { onRing(v) }
-            BigButton("Stop ring", Palette.Gray, Modifier.weight(1f)) { onRingStop(v) }
+        BigButton("Mark downloaded", enabled = !v.downloaded) { onDownloaded(v) }
+        BigButton("Find", ButtonKind.Secondary) { onFind(v) }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigButton("Ring", ButtonKind.Secondary, Modifier.weight(1f)) { onRing(v) }
+            BigButton("Stop ring", ButtonKind.Secondary, Modifier.weight(1f)) { onRingStop(v) }
         }
     }
 }
@@ -213,15 +277,24 @@ private fun ProfilePanel(v: VictimItem) {
     Panel {
         when {
             p != null -> {
-                Text(p.displayName.ifBlank { "(no name)" }, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                if (p.birthYear > 0) Text("Born ${p.birthYear}", fontSize = 20.sp)
-                Text("Household: ${p.adults} adult(s), ${p.children} child(ren)", fontSize = 20.sp)
-                if (p.medicalNotes.isNotBlank()) Text(p.medicalNotes, fontSize = 20.sp)
-                if (p.emergencyContact.isNotBlank()) Text("Contact: ${p.emergencyContact}", fontSize = 20.sp)
+                Text(p.displayName.ifBlank { "(no name)" }, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                if (p.birthYear > 0) Fact("Born", "${p.birthYear}")
+                Fact("Household", "${p.adults} adult(s), ${p.children} child(ren)")
+                if (p.medicalNotes.isNotBlank()) Fact("Notes", p.medicalNotes)
+                if (p.emergencyContact.isNotBlank()) Fact("Contact", p.emergencyContact)
             }
-            v.hasProfile -> Text("Profile cannot be decrypted with these keys.", fontSize = 20.sp, color = Palette.Warn)
-            else -> Text("No profile filled in.", fontSize = 20.sp, color = Palette.Muted)
+            v.hasProfile -> Text("Profile cannot be decrypted with these keys.", fontSize = 19.sp)
+            else -> Text("No profile filled in.", fontSize = 19.sp, color = Palette.Muted)
         }
+    }
+}
+
+/** Label above value: grey caption, then the fact in regular weight. */
+@Composable
+private fun Fact(label: String, value: String) {
+    Column(Modifier.padding(top = 4.dp)) {
+        Text(label, fontSize = 14.sp, color = Palette.Muted)
+        Text(value, fontSize = 19.sp)
     }
 }
 

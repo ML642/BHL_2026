@@ -38,6 +38,8 @@ data class VictimItem(
     val via: String?,
     val downloaded: Boolean,
     val lastRssi: Int?,
+    /** Relay that woke by itself on an SOS (SPEC §15.4): phone present, owner may be unconscious. */
+    val autoRelay: Boolean,
     /** Unix s of the last BLE sighting, or of the record arrival when never heard. */
     val observedAt: Long,
 )
@@ -99,6 +101,7 @@ class VictimBoard(private val store: NodeStore, private val keys: RescuerKeys) {
             via = stored.receivedFrom?.takeIf { it != record.nodeId }?.shortId,
             downloaded = record.isSos && store.isDownloaded(record.nodeId, record.createdAt),
             lastRssi = sighting?.rssi,
+            autoRelay = !record.isSos && (sighting?.beacon ?: beacon).isAutoRelay,
             observedAt = sighting?.wallMs?.div(1000) ?: (stored.receivedAt / 1000),
         )
     }

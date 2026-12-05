@@ -1,7 +1,7 @@
 package app.rubblemesh.protocol;
 
 /**
- * BLE beacon payload v1, 27 bytes, carried as manufacturer data under {@link Protocol#COMPANY_ID} (SPEC §4.2).
+ * BLE beacon payload v2, 27 bytes, carried as manufacturer data under {@link Protocol#COMPANY_ID} (SPEC §4.2).
  * Immutable; use {@link #builder(NodeId, Mode)} or {@link #toBuilder()} to make one.
  */
 public final class Beacon {
@@ -12,6 +12,9 @@ public final class Beacon {
 
     private static final int FLAG_POSITION_VALID = 1;
     private static final int FLAG_HAS_PROFILE = 1 << 1;
+    private static final int FLAG_AUTO_RELAY = 1 << 2;
+    /** Offset of the mode byte in the payload: after magic(2), version(1) and nodeId(6). */
+    private static final int MODE_OFFSET = 3 + NodeId.SIZE;
 
     private final NodeId nodeId;
     private final Mode mode;
@@ -26,6 +29,7 @@ public final class Beacon {
     private final byte[] dataHash;
     private final boolean positionValid;
     private final boolean hasProfile;
+    private final boolean autoRelay;
 
     private Beacon(Builder b) {
         this.nodeId = b.nodeId;
@@ -41,6 +45,7 @@ public final class Beacon {
         this.dataHash = b.dataHash.clone();
         this.positionValid = b.positionValid;
         this.hasProfile = b.hasProfile;
+        this.autoRelay = b.autoRelay;
     }
 
     public static Builder builder(NodeId nodeId, Mode mode) {
@@ -53,7 +58,7 @@ public final class Beacon {
                 .position(dx, dy, accuracy, positionValid)
                 .floor(floor).dh(dh)
                 .minutesSinceTrigger(minutesSinceTrigger)
-                .dataHash(dataHash).hasProfile(hasProfile);
+                .dataHash(dataHash).hasProfile(hasProfile).autoRelay(autoRelay);
     }
 
     /** Copy with {@code dataHash} and {@code minutesSinceTrigger} zeroed, as stored inside a NodeRecord (SPEC §7). */
@@ -81,7 +86,8 @@ public final class Beacon {
                 .u8(accuracy)
                 .u16(minutesSinceTrigger)
                 .bytes(dataHash, Protocol.DATA_HASH_SIZE)
-                .u8((positionValid ? FLAG_POSITION_VALID : 0) | (hasProfile ? FLAG_HAS_PROFILE : 0))
+                .u8((positionValid ? FLAG_POSITION_VALID : 0) | (hasProfile ? FLAG_HAS_PROFILE : 0)
+                        | (autoRelay ? FLAG_AUTO_RELAY : 0))
                 .toByteArray();
     }
 
@@ -106,6 +112,7 @@ public final class Beacon {
         int flags = r.u8();
         b.position(dx, dy, accuracy, (flags & FLAG_POSITION_VALID) != 0);
         b.hasProfile((flags & FLAG_HAS_PROFILE) != 0);
+        b.autoRelay((flags & FLAG_AUTO_RELAY) != 0);
         r.expectEnd();
         return b.build();
     }
@@ -113,6 +120,24 @@ public final class Beacon {
     /** Manufacturer-data prefix for the scan filter: magic + version (SPEC §4.3). */
     public static byte[] filterPrefix() {
         return new byte[] {Protocol.MAGIC_0, Protocol.MAGIC_1, (byte) Protocol.VERSION};
+    }
+
+    /**
+     * Manufacturer-data prefix that matches any node in {@code mode} (SPEC §15.4 auto-relay): magic + version,
+     * nodeId bytes left for {@link #modeFilterMask()} to ignore, then the mode byte.
+     */
+    public static byte[] modeFilterPrefix(Mode mode) {
+        byte[] out = new byte[MODE_OFFSET + 1];
+        System.arraycopy(filterPrefix(), 0, out, 0, 3);
+        out[MODE_OFFSET] = (byte) mode.getCode();
+        return out;
+    }
+
+    /** Mask for {@link #modeFilterPrefix(Mode)}: magic, version and mode must match; nodeId is ignored. */
+    public static byte[] modeFilterMask() {
+        byte[] mask = new byte[MODE_OFFSET + 1];
+        mask[0] = mask[1] = mask[2] = mask[MODE_OFFSET] = (byte) 0xFF;
+        return mask;
     }
 
     /** Manufacturer-data prefix for the finder: magic + version + target nodeId. */
@@ -177,6 +202,11 @@ public final class Beacon {
         return hasProfile;
     }
 
+    /** True for a relay that switched itself on after hearing an SOS: its owner may be unconscious (SPEC §15.4). */
+    public boolean isAutoRelay() {
+        return autoRelay;
+    }
+
     /** Fluent builder; every setter validates its range so {@link #encode()} cannot fail later. */
     public static final class Builder {
         private final NodeId nodeId;
@@ -192,6 +222,7 @@ public final class Beacon {
         private byte[] dataHash = new byte[Protocol.DATA_HASH_SIZE];
         private boolean positionValid;
         private boolean hasProfile;
+        private boolean autoRelay;
 
         private Builder(NodeId nodeId, Mode mode) {
             if (nodeId == null || mode == null) throw new IllegalArgumentException("nodeId and mode are required");
@@ -241,6 +272,11 @@ public final class Beacon {
 
         public Builder hasProfile(boolean hasProfile) {
             this.hasProfile = hasProfile;
+            return this;
+        }
+
+        public Builder autoRelay(boolean autoRelay) {
+            this.autoRelay = autoRelay;
             return this;
         }
 

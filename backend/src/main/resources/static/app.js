@@ -1,5 +1,5 @@
 // RubbleMesh HQ dashboard (SPEC §14). Plain JS, no build step.
-// Live updates over SSE; falls back to polling GET /api/victims every 5 s while SSE is down.
+// Live updates over SSE; falls back to polling GET /api/victims and /api/links every 5 s while SSE is down.
 'use strict';
 
 const KEY_STORAGE = 'rm.apiKey';
@@ -7,7 +7,12 @@ const POLL_MS = 5000;
 const STATUS_COLOR = { DETECTED: '#e53935', TEAM_ASSIGNED: '#f9a825', EXTRACTED: '#43a047' };
 const STATUS_LABEL = { DETECTED: 'Detected', TEAM_ASSIGNED: 'Team assigned', EXTRACTED: 'Extracted' };
 
+const STALE_LINK_S = 600;
+
 const victims = new Map(); // nodeId -> victim
+const links = new Map(); // "from>to" -> link (directed, as reported)
+const layout = new Map(); // nodeId -> {x, y}: kept between renders so the graph does not jump
+let view = 'map';
 const markers = new Map(); // nodeId -> Leaflet marker
 let map = null;
 let pollTimer = null;
@@ -39,11 +44,18 @@ document.getElementById('key-form').addEventListener('submit', (e) => {
 // ---------------------------------------------------------------- data
 
 async function loadAll() {
-  const res = await api('/api/victims');
-  const list = await res.json();
+  const [victimRes, linkRes] = await Promise.all([api('/api/victims'), api('/api/links')]);
+  const list = await victimRes.json();
   victims.clear();
   list.forEach((v) => victims.set(v.nodeId, v));
+  links.clear();
+  (await linkRes.json()).forEach((l) => links.set(`${l.from}>${l.to}`, l));
   render();
+}
+
+function upsertLink(l) {
+  links.set(`${l.from}>${l.to}`, l);
+  renderGraph();
 }
 
 function upsert(v) {
@@ -66,6 +78,7 @@ function connectStream() {
     loadAll().catch(() => {});
   };
   source.addEventListener('victim', (e) => upsert(JSON.parse(e.data)));
+  source.addEventListener('link', (e) => upsertLink(JSON.parse(e.data)));
   source.onerror = () => {
     setLive('poll', 'polling');
     startPolling(); // poll until the stream is back
@@ -129,6 +142,7 @@ function render() {
   document.getElementById('counts').textContent =
     `${counts.DETECTED} detected · ${counts.TEAM_ASSIGNED} team assigned · ${counts.EXTRACTED} extracted`;
   renderMap();
+  renderGraph();
 }
 
 function card(v) {
@@ -209,6 +223,136 @@ function focusOnMap(nodeId) {
   const m = markers.get(nodeId);
   if (map && m) { map.setView(m.getLatLng(), Math.max(map.getZoom(), 17)); m.openPopup(); }
 }
+
+// ---------------------------------------------------------------- mesh graph (SPEC §14)
+// Who hears whom over BLE: every node reports its strongest neighbours in its signed record, the rescuer phone adds
+// what it hears itself. Force layout: a stronger signal pulls two phones closer together.
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svg(tag, attrs, text) {
+  const e = document.createElementNS(SVG_NS, tag);
+  Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+/** Merges both directions of a pair into one undirected edge: best RSSI, newest observation. */
+function edges() {
+  const pairs = new Map();
+  links.forEach((l) => {
+    const key = l.from < l.to ? `${l.from}|${l.to}` : `${l.to}|${l.from}`;
+    const e = pairs.get(key);
+    if (!e) pairs.set(key, { a: l.from, b: l.to, rssi: l.rssi, observedAt: l.observedAt });
+    else { e.rssi = Math.max(e.rssi, l.rssi); e.observedAt = Math.max(e.observedAt, l.observedAt); }
+  });
+  return [...pairs.values()];
+}
+
+/** Node kind: a victim known to HQ, a rescuer (reported RESCUER links), or a relay. */
+function graphNodes(edgeList) {
+  const kinds = new Map();
+  links.forEach((l) => {
+    if (!kinds.has(l.from) || l.fromMode === 'RESCUER') kinds.set(l.from, l.fromMode === 'RESCUER' ? 'rescuer' : 'relay');
+    if (!kinds.has(l.to)) kinds.set(l.to, 'relay');
+  });
+  edgeList.forEach((e) => { [e.a, e.b].forEach((id) => { if (!kinds.has(id)) kinds.set(id, 'relay'); }); });
+  victims.forEach((v, id) => { if (kinds.has(id)) kinds.set(id, 'victim'); });
+  return kinds;
+}
+
+/** -50 dBm → 90 px apart, -95 dBm → 300 px apart. */
+function restLength(rssi) { return Math.max(90, Math.min(300, 90 + (-50 - rssi) * 4.7)); }
+
+function seed(id) {
+  let h = 0;
+  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return { x: (h % 400) - 200, y: ((h >>> 9) % 400) - 200 };
+}
+
+function relax(ids, edgeList) {
+  ids.forEach((id) => { if (!layout.has(id)) layout.set(id, seed(id)); });
+  for (let step = 0; step < 300; step++) {
+    const force = new Map(ids.map((id) => [id, { x: 0, y: 0 }]));
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        const p = layout.get(ids[i]); const q = layout.get(ids[j]);
+        const dx = p.x - q.x; const dy = p.y - q.y;
+        const d2 = Math.max(dx * dx + dy * dy, 100);
+        const f = 20000 / d2; const d = Math.sqrt(d2);
+        force.get(ids[i]).x += f * dx / d; force.get(ids[i]).y += f * dy / d;
+        force.get(ids[j]).x -= f * dx / d; force.get(ids[j]).y -= f * dy / d;
+      }
+    }
+    edgeList.forEach((e) => {
+      const p = layout.get(e.a); const q = layout.get(e.b);
+      const dx = q.x - p.x; const dy = q.y - p.y; const d = Math.max(Math.hypot(dx, dy), 1);
+      const f = 0.05 * (d - restLength(e.rssi));
+      force.get(e.a).x += f * dx / d; force.get(e.a).y += f * dy / d;
+      force.get(e.b).x -= f * dx / d; force.get(e.b).y -= f * dy / d;
+    });
+    ids.forEach((id) => {
+      const p = layout.get(id); const f = force.get(id);
+      p.x += Math.max(-10, Math.min(10, f.x - 0.01 * p.x));
+      p.y += Math.max(-10, Math.min(10, f.y - 0.01 * p.y));
+    });
+  }
+}
+
+function nodeColor(kind, id) {
+  if (kind === 'victim') return STATUS_COLOR[victims.get(id).status];
+  return kind === 'rescuer' ? '#1e88e5' : '#757575';
+}
+
+function renderGraph() {
+  if (view !== 'mesh') return;
+  const root = document.getElementById('graph');
+  const edgeList = edges();
+  const kinds = graphNodes(edgeList);
+  const ids = [...kinds.keys()].sort();
+  document.getElementById('mesh-empty').hidden = ids.length > 0;
+  relax(ids, edgeList);
+
+  const now = Date.now() / 1000;
+  const children = [];
+  edgeList.forEach((e) => {
+    const p = layout.get(e.a); const q = layout.get(e.b);
+    const stale = now - e.observedAt > STALE_LINK_S;
+    const width = Math.max(1.5, Math.min(7, (e.rssi + 100) / 7));
+    children.push(svg('line', { class: `edge${stale ? ' stale' : ''}`, x1: p.x, y1: p.y, x2: q.x, y2: q.y, 'stroke-width': width }));
+    children.push(svg('text', { class: 'edge-label', x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 - 6 }, `${e.rssi}`));
+  });
+  ids.forEach((id) => {
+    const p = layout.get(id); const kind = kinds.get(id);
+    const shape = kind === 'rescuer'
+      ? svg('rect', { class: 'node', x: p.x - 20, y: p.y - 20, width: 40, height: 40, rx: 6, fill: nodeColor(kind, id) })
+      : svg('circle', { class: 'node', cx: p.x, cy: p.y, r: kind === 'victim' ? 24 : 20, fill: nodeColor(kind, id) });
+    const label = kind === 'victim' ? `${kind} · score ${victims.get(id).priority}` : kind;
+    shape.append(svg('title', {}, `${shortId(id)} · ${label}`));
+    children.push(shape, svg('text', { class: 'node-label', x: p.x, y: p.y }, shortId(id)));
+  });
+  root.replaceChildren(...children);
+
+  if (ids.length) {
+    const xs = ids.map((id) => layout.get(id).x); const ys = ids.map((id) => layout.get(id).y);
+    const pad = 60;
+    const minX = Math.min(...xs) - pad; const minY = Math.min(...ys) - pad;
+    root.setAttribute('viewBox', `${minX} ${minY} ${Math.max(...xs) + pad - minX} ${Math.max(...ys) + pad - minY}`);
+  }
+}
+
+function showView(next) {
+  view = next;
+  document.getElementById('view-map').classList.toggle('active', next === 'map');
+  document.getElementById('view-mesh').classList.toggle('active', next === 'mesh');
+  document.getElementById('map').hidden = next !== 'map';
+  document.getElementById('mesh').hidden = next !== 'mesh';
+  if (next === 'map' && map) map.invalidateSize();
+  renderGraph();
+}
+
+document.getElementById('view-map').onclick = () => showView('map');
+document.getElementById('view-mesh').onclick = () => showView('mesh');
 
 // ---------------------------------------------------------------- start
 

@@ -17,6 +17,7 @@ import app.rubblemesh.data.StoreStats
 import app.rubblemesh.mesh.PeerView
 import app.rubblemesh.protocol.NodeId
 import app.rubblemesh.ui.components.BigButton
+import app.rubblemesh.ui.components.ButtonKind
 import app.rubblemesh.ui.components.Palette
 import app.rubblemesh.ui.components.Panel
 import app.rubblemesh.ui.components.ScreenScaffold
@@ -54,7 +55,7 @@ fun DebugScreen(ui: DebugUi, onBack: () -> Unit) {
             Mono("${p.nodeId.shortId}  ${p.link}  ${if (p.inRange) "in range" else "gone"}  ${p.mode ?: ""}${if (!p.allowed) "  BLOCKED" else ""}")
         }
         SectionTitle("Log")
-        BigButton("Copy log", Palette.Gray, height = 56.dp) {
+        BigButton("Copy log", ButtonKind.Secondary, height = 56.dp, fontSize = 18.sp) {
             val text = buildString {
                 appendLine("${Build.MANUFACTURER} ${Build.MODEL} · node ${ui.self.hex}")
                 ui.log.asReversed().forEach(::appendLine)
