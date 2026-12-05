@@ -1,0 +1,13 @@
+# Secrets — rescuer key bundle must never be committed
+keys/private/
+
+# HQ database
+backend/data/
+
+# Gradle / IDE
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
