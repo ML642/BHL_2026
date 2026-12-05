@@ -133,18 +133,22 @@ private fun GraphCanvas(
                 }
             },
     ) {
-        fun at(id: NodeId) = fit.toScreen(points.getValue(id))
+        fun at(id: NodeId) = points[id]?.let(fit::toScreen)
         graph.edges.filter { setOf(it.a, it.b) in onPath }.forEach {
-            drawLine(Palette.Blue, at(it.a), at(it.b), strokeWidth = 10.dp.toPx(), cap = StrokeCap.Round)
+            val a = at(it.a) ?: return@forEach
+            val b = at(it.b) ?: return@forEach
+            drawLine(Palette.Blue, a, b, strokeWidth = 10.dp.toPx(), cap = StrokeCap.Round)
         }
         graph.edges.forEach { e ->
+            val a = at(e.a) ?: return@forEach
+            val b = at(e.b) ?: return@forEach
             val dashed = if (e.meshLink) null else PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 6.dp.toPx()))
             val color = if (e.meshLink) Palette.Ink else Palette.Muted
-            drawLine(color, at(e.a), at(e.b), strokeWidth = (if (e.meshLink) 3 else 2).dp.toPx(), pathEffect = dashed)
-            e.rssi?.let { tag(measurer, "$it", (at(e.a) + at(e.b)) / 2f, 12, Palette.Muted, FontWeight.Normal) }
+            drawLine(color, a, b, strokeWidth = (if (e.meshLink) 3 else 2).dp.toPx(), pathEffect = dashed)
+            e.rssi?.let { tag(measurer, "$it", (a + b) / 2f, 12, Palette.Muted, FontWeight.Normal) }
         }
         graph.nodes.forEach { n ->
-            val c = at(n.id)
+            val c = at(n.id) ?: return@forEach
             val r = (if (n.kind == GraphKind.SELF || n.kind == GraphKind.VICTIM) 18 else 14).dp.toPx()
             if (n.id == selected) drawCircle(Palette.Ink, r + 6.dp.toPx(), c, style = Stroke(3.dp.toPx()))
             drawCircle(nodeColor(n), r, c)

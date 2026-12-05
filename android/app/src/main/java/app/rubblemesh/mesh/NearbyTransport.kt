@@ -219,7 +219,13 @@ class NearbyTransport(
         log("→ request ${peer.nodeId.shortId}" + if (fallback) " (fallback)" else "")
         client.requestConnection(EndpointInfo(self, mode).encode(), endpointId, lifecycleCallback)
             .addOnFailureListener { e ->
-                if (statusCode(e) == ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) return@addOnFailureListener
+                if (statusCode(e) == ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) {
+                    if (peer.link == LinkState.CONNECTING && peer.linkEndpointId == endpointId) {
+                        client.disconnectFromEndpoint(endpointId)
+                        endLink(peer, failed = false)
+                    }
+                    return@addOnFailureListener
+                }
                 logFailure("requestConnection ${peer.nodeId.shortId}", e)
                 if (peer.link == LinkState.CONNECTING && peer.linkEndpointId == endpointId) endLink(peer, failed = true)
             }
@@ -248,10 +254,16 @@ class NearbyTransport(
                 }
                 beginLink(peer, endpointId)
                 log("← incoming from ${node.shortId}")
+            } else if (peer.link != LinkState.CONNECTING || peer.linkEndpointId != endpointId || !allowed(node)) {
+                client.rejectConnection(endpointId)
+                return
             }
             // Accept at once: the peer may send data before our onConnectionResult runs (SPEC §9.5).
             client.acceptConnection(endpointId, payloadCallback)
-                .addOnFailureListener { logFailure("acceptConnection ${node.shortId}", it) }
+                .addOnFailureListener { e ->
+                    logFailure("acceptConnection ${node.shortId}", e)
+                    if (peer.link == LinkState.CONNECTING && peer.linkEndpointId == endpointId) endLink(peer, failed = true)
+                }
             publish()
         }
 

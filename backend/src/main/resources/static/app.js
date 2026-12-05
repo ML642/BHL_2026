@@ -27,6 +27,7 @@ let stream = null;
 let reconnectTimer = null;
 let startTimer = null;
 let fittedOnce = false;
+let graphFrame = null;
 
 function apiKey() { return localStorage.getItem(KEY_STORAGE); }
 
@@ -83,7 +84,15 @@ function upsertRescuer(r) {
 
 function upsertLink(l) {
   links.set(`${l.from}>${l.to}`, l);
-  renderGraph();
+  scheduleGraphRender();
+}
+
+function scheduleGraphRender() {
+  if (view !== 'mesh' || graphFrame !== null) return;
+  graphFrame = requestAnimationFrame(() => {
+    graphFrame = null;
+    renderGraph();
+  });
 }
 
 function upsert(v) {
@@ -92,8 +101,12 @@ function upsert(v) {
 }
 
 async function setStatus(nodeId, status) {
-  const res = await api(`/api/victims/${nodeId}`, { method: 'PATCH', body: JSON.stringify({ status }) });
-  if (res.ok) upsert(await res.json());
+  try {
+    const res = await api(`/api/victims/${nodeId}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+    if (res.ok) upsert(await res.json());
+  } catch (e) {
+    if (e.message !== 'unauthorized') loadAll().catch(() => {});
+  }
 }
 
 // ---------------------------------------------------------------- live updates
@@ -143,8 +156,16 @@ function setLive(cls, text) {
 
 // ---------------------------------------------------------------- rendering
 
+function livePriority(v) {
+  if (!v.createdAt) return 0;
+  const hours = Math.max(0, Math.min(72, Math.floor((Date.now() / 1000 - v.createdAt) / 3600)));
+  return v.basePriority + hours + (v.battery < 20 ? 2 : 0);
+}
+
 function sorted() {
-  return [...victims.values()].sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt);
+  return [...victims.values()].sort(
+    (a, b) => (a.createdAt === 0) - (b.createdAt === 0) || livePriority(b) - livePriority(a) || a.createdAt - b.createdAt,
+  );
 }
 
 function shortId(nodeId) { return nodeId.slice(0, 4).toUpperCase(); }
@@ -186,7 +207,7 @@ function render() {
 function card(v) {
   const li = el('li', `victim ${v.status}`);
   const top = el('div', 'top');
-  top.append(el('span', 'id', shortId(v.nodeId)), el('span', 'score', `score ${v.priority}`),
+  top.append(el('span', 'id', shortId(v.nodeId)), el('span', 'score', `score ${livePriority(v)}`),
     el('span', 'status', STATUS_LABEL[v.status]));
   top.querySelector('.status').style.color = STATUS_COLOR[v.status];
 
@@ -241,7 +262,7 @@ function renderMap() {
   markers.forEach((m, id) => { if (!locatedIds.has(id)) { m.remove(); markers.delete(id); } });
   located.forEach((v) => {
     const style = {
-      radius: 8 + Math.min(v.priority, 40) / 2,
+      radius: 8 + Math.min(livePriority(v), 40) / 2,
       color: '#000',
       weight: 2,
       fillColor: STATUS_COLOR[v.status],
@@ -422,7 +443,7 @@ function renderGraph() {
     const shape = kind === 'rescuer'
       ? svg('rect', { class: 'node', x: p.x - 20, y: p.y - 20, width: 40, height: 40, rx: 6, fill: nodeColor(kind, id) })
       : svg('circle', { class: 'node', cx: p.x, cy: p.y, r: kind === 'victim' ? 24 : 20, fill: nodeColor(kind, id) });
-    const label = kind === 'victim' ? `${kind} · score ${victims.get(id).priority}` : kind;
+    const label = kind === 'victim' ? `${kind} · score ${livePriority(victims.get(id))}` : kind;
     shape.append(svg('title', {}, `${shortId(id)} · ${label}`));
     children.push(shape, svg('text', { class: 'node-label', x: p.x, y: p.y }, shortId(id)));
   });

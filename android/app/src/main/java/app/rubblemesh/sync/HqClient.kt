@@ -185,8 +185,19 @@ class HqSync(
     }
 
     private suspend fun post(body: String): Int = withContext(Dispatchers.IO) {
-        val url = URL("${hqUrl()}/api/sync")
-        val connection = (wifiNetwork()?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
+        val url = URL("${hqUrl().trimEnd('/')}/api/sync")
+        val wifi = wifiNetwork()
+        if (wifi != null) {
+            try {
+                return@withContext postOver(wifi.openConnection(url) as HttpURLConnection, body)
+            } catch (_: IOException) {
+                // Fall back to the default route (e.g. Nearby temporary Wi-Fi or mobile data to HQ).
+            }
+        }
+        postOver(url.openConnection() as HttpURLConnection, body)
+    }
+
+    private fun postOver(connection: HttpURLConnection, body: String): Int {
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = TIMEOUT_MS
@@ -198,7 +209,7 @@ class HqSync(
             val code = connection.responseCode
             if (code != 200) throw IOException("HQ answered $code")
             val response = connection.inputStream.use { String(it.readBytes()) }
-            JSONObject(response).optInt("accepted", 0)
+            return JSONObject(response).optInt("accepted", 0)
         } finally {
             connection.disconnect()
         }

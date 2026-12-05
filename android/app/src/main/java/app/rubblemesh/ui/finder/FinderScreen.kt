@@ -37,6 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,6 +60,7 @@ import app.rubblemesh.ui.components.Numeric
 import app.rubblemesh.ui.components.SystemBarIcons
 import app.rubblemesh.ui.components.Tone
 import app.rubblemesh.ui.components.Palette
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.filter
@@ -79,14 +83,14 @@ fun FinderScreen(
     onRingStop: () -> Unit,
 ) {
     val filter = remember(target) { RssiFilter() }
-    var reading by remember { mutableStateOf<FinderReading?>(null) }
-    var lastRssi by remember { mutableStateOf<Int?>(null) }
-    var lastHeardMs by remember { mutableStateOf(0L) }
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var reading by remember(target) { mutableStateOf<FinderReading?>(null) }
+    var lastRssi by remember(target) { mutableStateOf<Int?>(null) }
+    var lastHeardMs by remember(target) { mutableStateOf(0L) }
+    var nowMs by remember(target) { mutableStateOf(System.currentTimeMillis()) }
     val compass = rememberCompass()
-    var sweep by remember { mutableStateOf<DirectionSweep?>(null) }
-    var sweepCovered by remember { mutableIntStateOf(0) }
-    var direction by remember { mutableStateOf<SweepResult?>(null) }
+    var sweep by remember(target) { mutableStateOf<DirectionSweep?>(null) }
+    var sweepCovered by remember(target) { mutableIntStateOf(0) }
+    var direction by remember(target) { mutableStateOf<SweepResult?>(null) }
 
     LaunchedEffect(target) {
         sightings.filter { it.beacon.nodeId == target }.collect { s ->
@@ -235,10 +239,12 @@ private class Compass(val available: Boolean, val heading: State<Double?>)
 @Composable
 private fun rememberCompass(): Compass {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val manager = remember { context.getSystemService(SensorManager::class.java) }
     val sensor = remember { manager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) }
     val heading = remember { mutableStateOf<Double?>(null) }
-    DisposableEffect(sensor) {
+    LaunchedEffect(sensor, lifecycle) {
+        if (sensor == null || manager == null) return@LaunchedEffect
         val matrix = FloatArray(9)
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
@@ -248,27 +254,36 @@ private fun rememberCompass(): Compass {
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
-        if (sensor != null) manager?.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
-        onDispose { manager?.unregisterListener(listener) }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+            try {
+                awaitCancellation()
+            } finally {
+                manager.unregisterListener(listener)
+            }
+        }
     }
     return remember(sensor) { Compass(sensor != null, heading) }
 }
 
-/** 1 Hz when cold … 10 Hz when hot; silent while no signal. */
+/** 1 Hz when cold … 10 Hz when hot; silent while no signal or backgrounded. */
 @Composable
 private fun Beeper(heat: Double?) {
     val currentHeat by rememberUpdatedState(heat)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val tone = remember { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 80) }.getOrNull() }
     DisposableEffect(Unit) { onDispose { tone?.release() } }
-    LaunchedEffect(tone) {
-        while (true) {
-            val h = currentHeat
-            if (h == null) {
-                delay(250)
-                continue
+    LaunchedEffect(tone, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val h = currentHeat
+                if (h == null) {
+                    delay(250)
+                    continue
+                }
+                tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 40)
+                delay((1000 / (1 + 9 * h)).toLong())
             }
-            tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 40)
-            delay((1000 / (1 + 9 * h)).toLong())
         }
     }
 }

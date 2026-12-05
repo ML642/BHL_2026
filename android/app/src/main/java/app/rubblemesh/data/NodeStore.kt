@@ -78,10 +78,18 @@ class NodeStore(
     private val _stats = MutableStateFlow(StoreStats())
     val stats: StateFlow<StoreStats> = _stats.asStateFlow()
 
+    private data class Snapshot(
+        val records: List<StoredRecord>,
+        val commands: List<StoredCommand>,
+        val dataHashHex: String,
+        val stats: StoreStats,
+        val persist: Boolean,
+    )
+
     /** Loads the persisted snapshot, re-validating every item. */
     fun restore() {
         val snapshot = persistence?.load() ?: return
-        synchronized(lock) {
+        val published = synchronized(lock) {
             snapshot.records.forEach { s ->
                 decodeValidRecord(s.bytes)?.let { recordMap[it.nodeId] = StoredRecord(it, s.bytes, s.receivedAt, s.receivedFrom) }
             }
@@ -89,42 +97,51 @@ class NodeStore(
                 decodeValidCommand(s.bytes)?.let { commandMap[it.id] = StoredCommand(it, s.bytes, s.receivedAt, s.receivedFrom) }
             }
             pruneCommands()
-            publishLocked(persist = false)
+            snapshotLocked(persist = false)
         }
+        publish(published)
     }
 
-    fun upsertRecord(bytes: ByteArray, from: NodeId?): UpsertResult = synchronized(lock) {
-        val record = decodeValidRecord(bytes)
-        if (record == null) {
-            invalidRecords++
-            publishLocked(persist = false)
-            return UpsertResult.INVALID
+    fun upsertRecord(bytes: ByteArray, from: NodeId?): UpsertResult {
+        val (result, snapshot) = synchronized(lock) {
+            val record = decodeValidRecord(bytes)
+            if (record == null) {
+                invalidRecords++
+                return@synchronized UpsertResult.INVALID to snapshotLocked(persist = false)
+            }
+            val existing = recordMap[record.nodeId]
+            if (existing != null && record.version <= existing.record.version) {
+                return@synchronized UpsertResult.STALE to null
+            }
+            if (existing == null) evictRecordIfFull()
+            recordMap[record.nodeId] = StoredRecord(record, bytes.clone(), clock(), from)
+            (if (existing == null) UpsertResult.NEW else UpsertResult.UPDATED) to snapshotLocked()
         }
-        val existing = recordMap[record.nodeId]
-        if (existing != null && record.version <= existing.record.version) return UpsertResult.STALE
-        if (existing == null) evictRecordIfFull()
-        recordMap[record.nodeId] = StoredRecord(record, bytes.clone(), clock(), from)
-        publishLocked()
-        if (existing == null) UpsertResult.NEW else UpsertResult.UPDATED
+        snapshot?.let(::publish)
+        return result
     }
 
     /** @return the stored command if it is new and valid; null for duplicates and invalid ones. */
-    fun addCommand(bytes: ByteArray, from: NodeId?): StoredCommand? = synchronized(lock) {
-        val command = decodeValidCommand(bytes)
-        if (command == null) {
-            invalidCommands++
-            publishLocked(persist = false)
-            return null
+    fun addCommand(bytes: ByteArray, from: NodeId?): StoredCommand? {
+        val (stored, snapshot) = synchronized(lock) {
+            val command = decodeValidCommand(bytes)
+            if (command == null) {
+                invalidCommands++
+                return@synchronized null to snapshotLocked(persist = false)
+            }
+            if (commandMap.containsKey(command.id) || command.id in retiredCommands) {
+                return@synchronized null to null
+            }
+            pruneCommands()
+            if (commandMap.size >= Protocol.MAX_COMMANDS) {
+                commandMap.values.minByOrNull { it.receivedAt }?.let { retireCommand(it.command.id) }
+            }
+            val item = StoredCommand(command, bytes.clone(), clock(), from)
+            commandMap[command.id] = item
+            item to snapshotLocked()
         }
-        if (commandMap.containsKey(command.id) || command.id in retiredCommands) return null
-        pruneCommands()
-        if (commandMap.size >= Protocol.MAX_COMMANDS) {
-            commandMap.values.minByOrNull { it.receivedAt }?.let { retireCommand(it.command.id) }
-        }
-        val stored = StoredCommand(command, bytes.clone(), clock(), from)
-        commandMap[command.id] = stored
-        publishLocked()
-        stored
+        snapshot?.let(::publish)
+        return stored
     }
 
     fun record(nodeId: NodeId): StoredRecord? = synchronized(lock) { recordMap[nodeId] }
@@ -183,16 +200,21 @@ class NodeStore(
         if (retiredCommands.size > MAX_RETIRED_COMMANDS) retiredCommands.remove(retiredCommands.first())
     }
 
-    private fun publishLocked(persist: Boolean = true) {
+    private fun snapshotLocked(persist: Boolean = true): Snapshot {
         val records = recordMap.values.toList()
         val commands = commandMap.values.toList()
-        _records.value = records
-        _commands.value = commands
-        _dataHash.value = Bytes.toHex(
+        val hash = Bytes.toHex(
             DataHash.compute(records.map { InventoryEntry(it.record.nodeId, it.record.version) }, commandMap.keys),
         )
-        _stats.value = StoreStats(records.size, commands.size, invalidRecords, invalidCommands)
-        if (persist) persistence?.save(records, commands)
+        return Snapshot(records, commands, hash, StoreStats(records.size, commands.size, invalidRecords, invalidCommands), persist)
+    }
+
+    private fun publish(s: Snapshot) {
+        _records.value = s.records
+        _commands.value = s.commands
+        _dataHash.value = s.dataHashHex
+        _stats.value = s.stats
+        if (s.persist) persistence?.save(s.records, s.commands)
     }
 
     companion object {

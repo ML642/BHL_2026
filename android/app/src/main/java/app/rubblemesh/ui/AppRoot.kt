@@ -53,6 +53,7 @@ import app.rubblemesh.ui.setup.ProfileScreen
 import app.rubblemesh.ui.setup.Readiness
 import app.rubblemesh.ui.setup.ReadinessScreen
 import app.rubblemesh.ui.setup.RoleScreen
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
@@ -145,7 +146,7 @@ fun AppRoot(graph: AppGraph) {
             val victims = rememberVictims(graph)
             val actions = rescuerActions(graph, push)
             VictimDetailScreen(
-                victims.firstOrNull { it.nodeId == route.node }, shortId, pop, openDebug,
+                victims.firstOrNull { it.nodeId == route.node && it.isSos }, shortId, pop, openDebug,
                 onDownloaded = actions.downloaded, onFind = actions.find, onRing = actions.ring, onRingStop = actions.ringStop,
             )
         }
@@ -157,12 +158,19 @@ fun AppRoot(graph: AppGraph) {
             )
         }
         is Route.Finder -> {
-            DisposableEffect(route.node) {
-                graph.finderTarget.value = route.node
-                onDispose { graph.finderTarget.value = null }
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(route.node, lifecycle) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    graph.finderTarget.value = route.node
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (graph.finderTarget.value == route.node) graph.finderTarget.value = null
+                    }
+                }
             }
             val victims = rememberVictims(graph)
-            val victim = victims.firstOrNull { it.nodeId == route.node }
+            val victim = victims.firstOrNull { it.nodeId == route.node && it.isSos }
             val actions = rescuerActions(graph, push)
             FinderScreen(
                 route.node, graph.sightings.raw, onBack = pop,

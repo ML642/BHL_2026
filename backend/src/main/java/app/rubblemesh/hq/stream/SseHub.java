@@ -1,8 +1,11 @@
 package app.rubblemesh.hq.stream;
 
+import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -11,14 +14,28 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 /** Fan-out of {@code victim}, {@code link} and {@code rescuer} events to every open dashboard, with a 15 s heartbeat (SPEC §13.4). */
 @Component
 public class SseHub {
-    private final List<SseEmitter> emitters = new CopyOnWriteArrayList<>();
+    private static final class Client {
+        final SseEmitter emitter;
+
+        Client(SseEmitter emitter) {
+            this.emitter = emitter;
+        }
+    }
+
+    private final List<Client> clients = new CopyOnWriteArrayList<>();
+    private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "sse-hub");
+        t.setDaemon(true);
+        return t;
+    });
 
     public SseEmitter subscribe() {
         SseEmitter emitter = new SseEmitter(0L); // no timeout: the dashboard stays open all demo long
-        emitters.add(emitter);
-        emitter.onCompletion(() -> emitters.remove(emitter));
-        emitter.onTimeout(() -> emitters.remove(emitter));
-        emitter.onError(e -> emitters.remove(emitter));
+        Client client = new Client(emitter);
+        clients.add(client);
+        emitter.onCompletion(() -> clients.remove(client));
+        emitter.onTimeout(() -> clients.remove(client));
+        emitter.onError(e -> clients.remove(client));
         return emitter;
     }
 
@@ -39,14 +56,27 @@ public class SseHub {
         broadcast(() -> SseEmitter.event().comment("heartbeat"));
     }
 
+    @PreDestroy
+    public void shutdown() {
+        executor.shutdownNow();
+    }
+
     private void broadcast(Supplier<SseEmitter.SseEventBuilder> eventFactory) {
-        for (SseEmitter emitter : emitters) {
+        for (Client client : clients) {
+            executor.execute(() -> send(client, eventFactory.get()));
+        }
+    }
+
+    private void send(Client client, SseEmitter.SseEventBuilder event) {
+        if (!clients.contains(client)) return;
+        synchronized (client) {
+            if (!clients.contains(client)) return;
             try {
-                emitter.send(eventFactory.get());
+                client.emitter.send(event);
             } catch (IOException | IllegalStateException e) {
-                emitters.remove(emitter);
+                clients.remove(client);
                 try {
-                    emitter.completeWithError(e);
+                    client.emitter.complete();
                 } catch (IllegalStateException ignored) {
                     // Already completed.
                 }

@@ -69,8 +69,9 @@ class VictimBoard(private val store: NodeStore, private val keys: RescuerKeys) {
     private fun item(stored: StoredRecord, heard: BeaconSighting?, rescuer: CapturedPosition?, now: Long): VictimItem {
         val record = stored.record
         val beacon = record.beacon
-        // Live beacon values override the record only while fresh: an old sighting must not hide a newer record.
-        val sighting = heard?.takeIf { now * 1000 - it.wallMs <= LIVE_SIGHTING_MS }
+        // Live beacon values override the record only while fresh and newer than the record we received.
+        val retired = !record.isSos && beacon.mode == Mode.IDLE
+        val sighting = heard?.takeIf { !retired && now * 1000 - it.wallMs <= LIVE_SIGHTING_MS && it.wallMs >= stored.receivedAt }
         val profile = if (record.hasProfile) decrypt(stored) else null
         val year = Calendar.getInstance().get(Calendar.YEAR)
         val base = profile?.let { Priority.base(it, year) } ?: 0

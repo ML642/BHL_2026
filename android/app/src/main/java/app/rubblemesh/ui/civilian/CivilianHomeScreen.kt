@@ -172,7 +172,8 @@ private fun SosButton(onSos: () -> Unit) {
 private fun Sos(ui: CivilianUi, onCancel: () -> Unit, onRescued: () -> Unit) {
     val startedAtMs = remember(ui.state.createdAt) { System.currentTimeMillis() }
     var nowMs by remember(ui.state.createdAt) { mutableLongStateOf(startedAtMs) }
-    val anchorMs = maxOf(ui.state.createdAt * 1000L, startedAtMs - 1_000L)
+    val createdAtMs = ui.state.createdAt * 1000L
+    val anchorMs = if (startedAtMs - createdAtMs in 0L..999L) startedAtMs else createdAtMs
     val leftMs = CANCEL_WINDOW_S * 1000L - (nowMs - anchorMs)
     val left = if (leftMs > 0L) ((leftMs + 999L) / 1000L).coerceAtMost(CANCEL_WINDOW_S.toLong()) else 0L
     LaunchedEffect(ui.state.createdAt) {

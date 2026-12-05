@@ -84,6 +84,7 @@ class ModeController(
     /** Cancel during the 5-s countdown. */
     fun onCancel() {
         if (mode != Mode.SOS) return
+        siren.stop()
         own.update { OwnState(Mode.IDLE) }
         log("SOS cancelled")
     }

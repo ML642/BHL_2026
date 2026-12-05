@@ -7,8 +7,10 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import kotlin.math.PI
@@ -25,6 +27,7 @@ class Siren(private val context: Context, private val log: (String) -> Unit) : S
     @Suppress("DEPRECATION")
     private val vibrator = context.getSystemService(Vibrator::class.java)
 
+    private var ringing = false
     private var track: AudioTrack? = null
     private var savedVolume: Int? = null
     private var torchOn = false
@@ -48,13 +51,14 @@ class Siren(private val context: Context, private val log: (String) -> Unit) : S
 
     private fun startNow() {
         stopNow()
+        ringing = true
         log("siren on")
         runCatching {
             savedVolume = audio.getStreamVolume(AudioManager.STREAM_ALARM)
             audio.setStreamVolume(AudioManager.STREAM_ALARM, audio.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
         }
         track = runCatching { buildTrack().apply { play() } }.onFailure { log("✗ siren audio: ${it.message}") }.getOrNull()
-        runCatching { vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 600, 300), 0)) }
+        runCatching { vibrateAlarm() }
         main.post(strobe)
         main.postDelayed(autoStop, DURATION_MS)
     }
@@ -62,7 +66,8 @@ class Siren(private val context: Context, private val log: (String) -> Unit) : S
     private fun stopNow() {
         main.removeCallbacks(autoStop)
         main.removeCallbacks(strobe)
-        if (track == null && savedVolume == null && !torchOn) return
+        if (!ringing) return
+        ringing = false
         track?.let { runCatching { it.stop() }; it.release() }
         track = null
         runCatching { vibrator?.cancel() }
@@ -70,6 +75,23 @@ class Siren(private val context: Context, private val log: (String) -> Unit) : S
         savedVolume?.let { runCatching { audio.setStreamVolume(AudioManager.STREAM_ALARM, it, 0) } }
         savedVolume = null
         log("siren off")
+    }
+
+    private fun vibrateAlarm() {
+        val effect = VibrationEffect.createWaveform(longArrayOf(0, 600, 300), 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val attrs = VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_ALARM).build()
+            vibrator?.vibrate(effect, attrs)
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator?.vibrate(
+                effect,
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build(),
+            )
+        }
     }
 
     /** One second of a two-tone siren (960 Hz / 770 Hz), looped forever until stopped. */

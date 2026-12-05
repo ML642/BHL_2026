@@ -71,7 +71,7 @@ public final class Position {
     public static double bearingDegrees(LatLon from, LatLon to) {
         double meanLat = Math.toRadians((from.lat + to.lat) / 2);
         double north = to.lat - from.lat;
-        double east = (to.lon - from.lon) * Math.cos(meanLat);
+        double east = wrapLon(to.lon - from.lon) * Math.cos(meanLat);
         double deg = Math.toDegrees(Math.atan2(east, north));
         return (deg + 360) % 360;
     }

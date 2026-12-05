@@ -41,9 +41,15 @@ public record Victim(
         boolean newSession = newerRecord && r.createdAt() != 0 && r.createdAt() != createdAt;
         long nextRecordVersion = newerRecord ? r.recordVersion() : recordVersion;
         long nextObservedAt = newerObservation ? r.observedAt() : observedAt;
-        boolean useReportLive = (newerRecord && newerObservation)
-                || (newerRecord && r.recordVersion() / 1000 >= observedAt)
-                || (newerObservation && r.observedAt() >= recordVersion / 1000);
+        boolean useReportLive;
+        if (newerRecord) {
+            useReportLive = r.createdAt() == 0 || createdAt == 0 || newerObservation
+                    || r.recordVersion() / 1000 >= observedAt;
+        } else if (r.recordVersion() == recordVersion) {
+            useReportLive = createdAt != 0;
+        } else {
+            useReportLive = createdAt != 0 && r.observedAt() >= recordVersion / 1000;
+        }
         int nextBattery = useReportLive ? r.battery() : battery;
         String nextMode = useReportLive ? r.mode() : mode;
         return new Victim(

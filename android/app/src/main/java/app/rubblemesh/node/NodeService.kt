@@ -76,6 +76,7 @@ class NodeService : Service() {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(graph.modeController.mode), foregroundType())
         } catch (e: RuntimeException) {
             EventLog.add("✗ foreground service refused: ${e.message}")
+            graph.actions.onServiceStartRefused(this)
             stopSelf()
             return
         }
@@ -267,10 +268,12 @@ class NodeService : Service() {
                 BluetoothAdapter.STATE_OFF -> {
                     scanner.onBluetoothOff()
                     advertiser.stop()
+                    transport.stop()
                 }
                 BluetoothAdapter.STATE_ON -> if (plan != null) {
                     scanner.retry()
                     updateBeacon(graph.ownState.state.value, battery.value, graph.store.dataHashHex.value)
+                    if (plan?.mesh == true && !transport.isRunning) transport.start(graph.ownState.state.value.mode)
                 }
             }
         }

@@ -47,6 +47,22 @@ class NodeActions(private val app: Context, private val graph: AppGraph) {
     fun startAutoRelay(context: Context) {
         if (!graph.modeController.onRelay(auto = true)) return
         if (syncService(context)) return
+        abortAutoRelay(context)
+    }
+
+    /** Called by [NodeService] when `startForeground()` fails asynchronously in `onCreate()`. */
+    fun onServiceStartRefused(context: Context) {
+        val state = graph.ownState.state.value
+        when {
+            state.mode == Mode.RELAY && state.autoRelay -> abortAutoRelay(context)
+            state.mode == Mode.SOS -> Alerts.show(
+                context, Alerts.TAP_TO_SOS_ID, "SOS is ready", "Tap to start broadcasting it", openApp(context, null),
+            )
+        }
+    }
+
+    private fun abortAutoRelay(context: Context) {
+        graph.autoRelay.suppressSnoozeOnce()
         graph.modeController.onRescued()
         Alerts.show(
             context, Alerts.TAP_TO_RELAY_ID, "Someone nearby needs help", "Tap to relay their SOS to rescuers",

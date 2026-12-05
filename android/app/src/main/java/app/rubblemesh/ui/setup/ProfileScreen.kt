@@ -102,22 +102,25 @@ fun ProfileScreen(
         BigButton(if (saving) "Saving…" else "Save", enabled = consent && !saving) {
             saving = true
             scope.launch {
-                val home = if (address.isNotBlank()) HomeGeocoder.geocode(context, address) else null
-                val builder = (initial?.toBuilder() ?: ProfileV1.builder())
-                    .displayName(name.trim())
-                    .birthYear(birthYear.toIntOrNull()?.coerceIn(0, 2100) ?: 0)
-                    .adults(adults.toIntOrNull()?.coerceIn(0, 255) ?: 0)
-                    .children(children.toIntOrNull()?.coerceIn(0, 255) ?: 0)
-                    .medFlags(flags)
-                    .homeFloor(floor.toIntOrNull()?.coerceIn(-127, 127) ?: Beacon.FLOOR_UNKNOWN)
-                    .medicalNotes(notes.trim())
-                    .emergencyContact(contact.trim())
-                if (home != null) builder.home((home.first * 1e6).roundToInt(), (home.second * 1e6).roundToInt())
-                saving = false
-                if (address.isNotBlank() && home == null) {
-                    Toast.makeText(context, "Address not found (no internet?). Saved without it.", Toast.LENGTH_LONG).show()
+                try {
+                    val home = if (address.isNotBlank()) HomeGeocoder.geocode(context, address) else null
+                    val builder = (initial?.toBuilder() ?: ProfileV1.builder())
+                        .displayName(name.trim())
+                        .birthYear(birthYear.toIntOrNull()?.coerceIn(0, 2100) ?: 0)
+                        .adults(adults.toIntOrNull()?.coerceIn(0, 255) ?: 0)
+                        .children(children.toIntOrNull()?.coerceIn(0, 255) ?: 0)
+                        .medFlags(flags)
+                        .homeFloor(floor.toIntOrNull()?.coerceIn(-127, 127) ?: Beacon.FLOOR_UNKNOWN)
+                        .medicalNotes(notes.trim())
+                        .emergencyContact(contact.trim())
+                    if (home != null) builder.home((home.first * 1e6).roundToInt(), (home.second * 1e6).roundToInt())
+                    if (address.isNotBlank() && home == null) {
+                        Toast.makeText(context, "Address not found (no internet?). Saved without it.", Toast.LENGTH_LONG).show()
+                    }
+                    onSave(builder.build(), System.currentTimeMillis())
+                } finally {
+                    saving = false
                 }
-                onSave(builder.build(), System.currentTimeMillis())
             }
         }
     }

@@ -83,7 +83,7 @@ public final class NodeRecord {
 
     public byte[] encode() {
         if (signature == null) throw new IllegalStateException("record is not signed");
-        byte[] head = signedBytes();
+        byte[] head = rawSignedBytes != null ? rawSignedBytes : signedBytes();
         byte[] out = Arrays.copyOf(head, head.length + signature.length);
         System.arraycopy(signature, 0, out, head.length, signature.length);
         return out;

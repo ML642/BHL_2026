@@ -91,6 +91,7 @@ class GuardService : Service(), SensorEventListener {
                 fireSos()
             }
             ACTION_MEASURE_HEIGHT -> {
+                if (!graph.settings.guard.value) return START_NOT_STICKY
                 val eventMs = intent.getLongExtra(EXTRA_EVENT_MS, 0L)
                 val eventAt = intent.getLongExtra(EXTRA_EVENT_AT, 0L)
                 if (eventMs > 0L) finishHeightMeasurement(eventMs, eventAt)
@@ -98,6 +99,7 @@ class GuardService : Service(), SensorEventListener {
             ACTION_TURN_OFF -> {
                 graph.settings.setGuard(false)
                 stopSelf()
+                return START_NOT_STICKY
             }
         }
         return START_STICKY
@@ -106,6 +108,7 @@ class GuardService : Service(), SensorEventListener {
     override fun onDestroy() {
         sensors?.unregisterListener(this)
         cancelCountdown()
+        getSystemService(AlarmManager::class.java)?.cancel(serviceIntent(ACTION_MEASURE_HEIGHT))
         graph.guardStatus.value = GuardStatus()
         scope.cancel()
         super.onDestroy()
@@ -186,6 +189,7 @@ class GuardService : Service(), SensorEventListener {
         true
     } catch (e: RuntimeException) {
         EventLog.add("✗ Guard refused: ${e.message}")
+        graph.settings.setGuard(false)
         stopSelf()
         false
     }

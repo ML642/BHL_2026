@@ -61,6 +61,7 @@ class GossipEngine(
     }
 
     private val sessions = LinkedHashMap<NodeId, Session>()
+    private var receivingFrom: NodeId? = null
 
     val sessionInfo: List<SessionInfo>
         get() = sessions.values.map {
@@ -99,7 +100,8 @@ class GossipEngine(
 
     /** Pushes everything new to every peer whose inventory we know. Idempotent; call after local store changes. */
     fun pushAll() {
-        sessions.values.forEach(::pushMissing)
+        val skip = receivingFrom
+        sessions.values.forEach { if (it.peer != skip) pushMissing(it) }
     }
 
     private fun onHello(session: Session, hello: GossipFrame.Hello) {
@@ -119,20 +121,26 @@ class GossipEngine(
 
     private fun onRecords(session: Session, records: List<ByteArray>) {
         var changed = 0
-        for (bytes in records) {
-            val header = try {
-                NodeRecord.decode(bytes)
-            } catch (e: MalformedException) {
-                null
+        val prev = receivingFrom
+        receivingFrom = session.peer
+        try {
+            for (bytes in records) {
+                val header = try {
+                    NodeRecord.decode(bytes)
+                } catch (e: MalformedException) {
+                    null
+                }
+                val result = store.upsertRecord(bytes, session.peer)
+                when (result) {
+                    UpsertResult.NEW, UpsertResult.UPDATED -> changed++
+                    UpsertResult.INVALID -> log("✗ invalid record from ${session.peer.shortId} dropped")
+                    UpsertResult.STALE -> Unit
+                }
+                // A forged record must not make us believe the peer already has a high version of that node.
+                if (header != null && result != UpsertResult.INVALID) markPeerHas(session, header.nodeId, header.version)
             }
-            val result = store.upsertRecord(bytes, session.peer)
-            when (result) {
-                UpsertResult.NEW, UpsertResult.UPDATED -> changed++
-                UpsertResult.INVALID -> log("✗ invalid record from ${session.peer.shortId} dropped")
-                UpsertResult.STALE -> Unit
-            }
-            // A forged record must not make us believe the peer already has a high version of that node.
-            if (header != null && result != UpsertResult.INVALID) markPeerHas(session, header.nodeId, header.version)
+        } finally {
+            receivingFrom = prev
         }
         if (changed > 0) {
             log("← ${session.peer.shortId}: $changed new record(s)")
@@ -142,19 +150,25 @@ class GossipEngine(
 
     private fun onCommands(session: Session, commands: List<ByteArray>) {
         val fresh = ArrayList<StoredCommand>()
-        for (bytes in commands) {
-            val id = try {
-                Command.decode(bytes).id
-            } catch (e: MalformedException) {
-                null
+        val prev = receivingFrom
+        receivingFrom = session.peer
+        try {
+            for (bytes in commands) {
+                val id = try {
+                    Command.decode(bytes).id
+                } catch (e: MalformedException) {
+                    null
+                }
+                val stored = store.addCommand(bytes, session.peer)
+                if (stored != null) {
+                    id?.let(session.peerCommands::add)
+                    fresh += stored
+                } else if (id != null && store.commands.value.any { it.command.id == id }) {
+                    session.peerCommands += id
+                }
             }
-            val stored = store.addCommand(bytes, session.peer)
-            if (stored != null) {
-                id?.let(session.peerCommands::add)
-                fresh += stored
-            } else if (id != null && store.commands.value.any { it.command.id == id }) {
-                session.peerCommands += id
-            }
+        } finally {
+            receivingFrom = prev
         }
         if (fresh.isEmpty()) return
         log("← ${session.peer.shortId}: ${fresh.size} new command(s)")

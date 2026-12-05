@@ -69,7 +69,9 @@ public class VictimService {
     public List<VictimView> list() {
         return repository.findAll().stream()
                 .map(this::view)
-                .sorted(Comparator.<VictimView>comparingInt(v -> -v.priority()).thenComparingLong(VictimView::createdAt))
+                .sorted(Comparator.comparing((VictimView v) -> v.createdAt() == 0)
+                        .thenComparingInt(v -> -v.priority())
+                        .thenComparingLong(VictimView::createdAt))
                 .toList();
     }
 

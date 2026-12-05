@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,7 +75,8 @@ fun ImportKeysScreen(
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var imported by remember { mutableStateOf<Uri?>(null) }
+    var importedUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val imported = importedUri?.let(Uri::parse)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true
@@ -83,7 +85,7 @@ fun ImportKeysScreen(
                 runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
             }
             error = if (bytes == null) "Cannot read the file" else onImport(bytes)
-            if (error == null) imported = uri
+            if (error == null) importedUri = uri.toString()
             busy = false
         }
     }
@@ -107,10 +109,13 @@ fun ImportKeysScreen(
                 if (!deleted) {
                     Toast.makeText(context, "Could not delete. Delete it in the Files app.", Toast.LENGTH_LONG).show()
                 }
-                imported = null
+                importedUri = null
                 onDone()
             }
-            BigButton("Keep it (not recommended)", ButtonKind.Secondary, onClick = onDone)
+            BigButton("Keep it (not recommended)", ButtonKind.Secondary) {
+                importedUri = null
+                onDone()
+            }
         }
     }
 }

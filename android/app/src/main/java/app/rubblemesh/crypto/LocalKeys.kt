@@ -46,14 +46,12 @@ class LocalKeys(context: Context) {
     }
 
     /** @return null when the file does not exist or cannot be decrypted (e.g. Keystore was reset). */
-    fun readEncrypted(name: String): ByteArray? {
-        val file = File(dir, name)
-        if (!file.exists()) return null
-        return try {
-            aead.decrypt(AtomicFile(file).readFully(), name.toByteArray())
-        } catch (e: GeneralSecurityException) {
-            null
-        }
+    fun readEncrypted(name: String): ByteArray? = try {
+        aead.decrypt(AtomicFile(File(dir, name)).readFully(), name.toByteArray())
+    } catch (e: IOException) {
+        null
+    } catch (e: GeneralSecurityException) {
+        null
     }
 
     fun delete(name: String) {

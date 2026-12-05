@@ -50,6 +50,12 @@ class AutoRelay(
     private val log: (String) -> Unit,
 ) {
     private var registered = false
+    private var suppressNextSnooze = false
+
+    /** Prevents the next RELAY/SOS → IDLE transition from setting the manual-stop snooze (e.g. failed background start). */
+    fun suppressSnoozeOnce() {
+        suppressNextSnooze = true
+    }
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -77,7 +83,11 @@ class AutoRelay(
             .runningFold(Mode.IDLE to Mode.IDLE) { (_, previous), next -> previous to next }
             .onEach { (previous, next) ->
                 if (next == Mode.IDLE && previous != Mode.IDLE && previous != Mode.RESCUER) {
-                    settings.autoRelaySnoozedUntilMs = System.currentTimeMillis() + SNOOZE_MS
+                    if (suppressNextSnooze) {
+                        suppressNextSnooze = false
+                    } else {
+                        settings.autoRelaySnoozedUntilMs = System.currentTimeMillis() + SNOOZE_MS
+                    }
                 }
             }
             .launchIn(scope)
