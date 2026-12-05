@@ -107,7 +107,8 @@ On Windows PowerShell use `.\gradlew.bat` instead of `./gradlew`.
    Assume the user is stressed, wearing gloves, or in poor light.
 6. Battery matters: no polling loops, no wake locks, no timer-driven BLE scans. No continuous GPS on civilian
    phones. The rescuer phone may use GPS: one fresh fix per HQ sync (manual and automatic), never a
-   location-updates subscription.
+   location-updates subscription. One exception to "no polling": while the rescuer is on duty and the app is
+   on screen, HQ sync runs every 10 s (SPEC §13.1); it stops when the app goes to the background.
 7. Keep functions small and code readable — judges review the code.
 8. Write commit messages in English, imperative mood.
 

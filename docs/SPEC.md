@@ -472,8 +472,10 @@ Tags derived from the profile (sent to HQ instead of the profile):
   dashed edge = BLE hearing from the nodes' signed neighbour lists and this phone's own scan, labelled in dBm.
   Tap a node to highlight the shortest route to it (mesh links first). Labels show the decrypted name
   (`displayName`) or the short id; a "Show names" switch toggles them. Names stay in memory on this phone only.
-- **Sync to HQ:** a button, plus an automatic sync when the network becomes available
-  (ConnectivityManager callback). The HQ URL and API key are set in Settings.
+- **Sync to HQ:** a button, plus automatic syncs while on duty: when the network becomes available
+  (ConnectivityManager callback), when the mesh brings news (at most every 10 s), and every 10 s while the app
+  is on screen (lifecycle `STARTED`; stops in the background, no wake lock). The HQ URL and API key are set in
+  Settings.
 
 ---
 
@@ -517,7 +519,8 @@ Optional `rescuer`: the rescuer phone's own GPS position. Every sync, manual or 
 fresh fix: last known location if under 10 s old, else `getCurrentLocation(PRIORITY_HIGH_ACCURACY)` with a 10 s
 timeout. The same fix is used to decode the victims' positions in that upload. Omitted when no fix came in time
 (HQ then keeps the previous one and its time), and never filled from the profile's home address. No
-location-updates subscription: auto-sync runs only when the mesh brings news, at most every 10 s, while on duty.
+location-updates subscription: while on duty, auto-sync runs every 10 s with the app on screen, and in the
+background only when the mesh brings news (at most every 10 s), so the dot then moves less often.
 Without background-location permission Android may refuse a fix while the app is not visible; that sync then
 goes out without `rescuer`.
 
@@ -607,7 +610,7 @@ Array of `{ rescuerId, lat, lon, accuracyM, updatedAt }`, one per rescuer phone 
   permissions granted, battery optimisation disabled, keys present.
 - Demo phones: disable battery optimisation manually (Samsung/Xiaomi kill background apps).
 - No wake locks, no polling loops, no continuous GPS on civilian phones; the rescuer phone takes one fix per HQ
-  sync (§13.1). BLE duty cycling is done by the controller (§4.3).
+  sync and, on duty with the app on screen, syncs every 10 s (§12, §13.1). BLE duty cycling is done by the controller (§4.3).
 
 ### 15.2 SOS UX
 

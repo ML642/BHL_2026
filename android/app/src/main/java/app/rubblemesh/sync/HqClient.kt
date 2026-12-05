@@ -13,7 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,8 +38,9 @@ sealed interface SyncStatus {
  * Uploads derived victim fields to HQ (SPEC §13.1): score, tags, position, status, plus the RSSI neighbour graph
  * and a fresh GPS fix of this rescuer phone, taken for every sync (manual and automatic), for the dashboard map.
  * Never the profile.
- * Runs on demand (Sync button), whenever a network becomes available, and while on duty whenever the mesh brings
- * news (at most once per [MIN_INTERVAL_MS]). Event-driven: nothing runs while nothing changes.
+ * Runs on demand (Sync button), whenever a network becomes available, while on duty whenever the mesh brings
+ * news (at most once per [MIN_INTERVAL_MS]), and while on duty with the app visible every [PERIOD_MS]
+ * ([syncPeriodically]), so the rescuer's dot on the HQ map follows them.
  */
 class HqSync(
     context: Context,
@@ -113,6 +116,20 @@ class HqSync(
             }
         }
         runCatching { cm.registerDefaultNetworkCallback(cb) }.onSuccess { callback = cb }
+    }
+
+    /**
+     * One sync every [PERIOD_MS] while [onDuty] is true (SPEC §13.1). Runs in the caller's coroutine: the UI ties it
+     * to the visible lifecycle, so the timer stops when the app goes to the background. A tick is skipped while an
+     * upload is still running. Main thread only, like [syncNow].
+     */
+    suspend fun syncPeriodically(onDuty: Flow<Boolean>) {
+        onDuty.distinctUntilChanged().collectLatest { active ->
+            while (active) {
+                if (hqUrl().isNotBlank() && _status.value != SyncStatus.Running) syncNow()
+                delay(PERIOD_MS)
+            }
+        }
     }
 
     fun unregisterAutoSync(context: Context) {
@@ -199,5 +216,6 @@ class HqSync(
     private companion object {
         const val TIMEOUT_MS = 5_000
         const val MIN_INTERVAL_MS = 10_000L
+        const val PERIOD_MS = 10_000L
     }
 }

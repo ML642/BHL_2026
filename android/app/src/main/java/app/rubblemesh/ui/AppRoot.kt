@@ -22,7 +22,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.rubblemesh.AppGraph
 import app.rubblemesh.data.Role
 import app.rubblemesh.mesh.PeerView
@@ -52,6 +55,7 @@ import app.rubblemesh.ui.setup.ReadinessScreen
 import app.rubblemesh.ui.setup.RoleScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -116,6 +120,7 @@ fun AppRoot(graph: AppGraph) {
         if (!Readiness.permissionsGranted(context)) permissions.launch(Readiness.requiredPermissions())
     }
     BackHandler(enabled = stack.isNotEmpty(), onBack = pop)
+    PeriodicHqSync(graph)
 
     when (val route = stack.lastOrNull()) {
         null -> Home(graph, role, push)
@@ -299,6 +304,17 @@ private fun rememberVictims(graph: AppGraph): List<VictimItem> {
         }
     }
     return items
+}
+
+/** Rescuer on duty with the app on screen: sync to HQ every 10 s (SPEC §13.1). Stops in the background. */
+@Composable
+private fun PeriodicHqSync(graph: AppGraph) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            graph.hqSync.syncPeriodically(graph.ownState.state.map { it.mode == Mode.RESCUER })
+        }
+    }
 }
 
 /** Mesh graph for the rescuer: rebuilt with the victim list, and when Nearby links come or go. */
