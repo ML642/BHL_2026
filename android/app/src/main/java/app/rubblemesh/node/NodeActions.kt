@@ -13,7 +13,8 @@ import kotlinx.coroutines.launch
 
 /**
  * User actions that change the node's mode. Each one updates [ModeController] and then starts or stops
- * [NodeService] to match, so the service always runs exactly when the mode is not IDLE (SPEC §2).
+ * [NodeService] to match, so the service runs whenever the mode is not IDLE; on IDLE it stops itself once it has
+ * told the mesh (SPEC §2).
  * Call from an Activity in the foreground: Android 12+ forbids starting the service from the background, unless the
  * owner turned battery optimisation off (the readiness check asks for that). The background entry points
  * ([startAutoRelay], [triggerSosInBackground]) fall back to a tap-to-continue notification when Android refuses.
@@ -104,10 +105,8 @@ class NodeActions(private val app: Context, private val graph: AppGraph) {
     /** @return false when Android refused to start the service. */
     private fun syncService(context: Context): Boolean {
         val intent = Intent(app, NodeService::class.java)
-        if (graph.modeController.mode == Mode.IDLE) {
-            app.stopService(intent)
-            return true
-        }
+        // A running NodeService sees IDLE itself, gossips the node's final IDLE record, then stops (SPEC §2).
+        if (graph.modeController.mode == Mode.IDLE) return true
         return runCatching { ContextCompat.startForegroundService(context, intent) }
             .onFailure { EventLog.add("✗ cannot start service: ${it.message}") }
             .isSuccess

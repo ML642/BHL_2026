@@ -87,7 +87,8 @@ class OwnRecordPublisher(
         nowSeconds: Long,
         neighbours: List<Neighbour> = emptyList(),
     ) {
-        val ciphertext = if (state.mode == Mode.RELAY || sharedCiphertext == null) ByteArray(0) else sharedCiphertext
+        // The profile travels only inside an SOS session: relays and retired nodes publish without it.
+        val ciphertext = if (state.createdAt == 0L || sharedCiphertext == null) ByteArray(0) else sharedCiphertext
         val beacon = BeaconFactory.build(
             signer.nodeId, state, profile, battery, ByteArray(Protocol.DATA_HASH_SIZE), nowSeconds, ciphertext.isNotEmpty(),
         )
@@ -95,5 +96,17 @@ class OwnRecordPublisher(
         val unsigned = NodeRecord.unsigned(version, state.createdAt, beacon, signer.publicKey, ciphertext, neighbours)
         store.upsertRecord(unsigned.withSignature(signer.sign(unsigned.signedBytes())).encode(), from = null)
         lastVersion = version
+    }
+
+    /**
+     * Leaving for IDLE (SOS cancelled, "I'm rescued", relay stopped): replaces a live record with a final IDLE one
+     * without createdAt or profile, so rescuers, HQ and the BEACON_ONLY rule stop counting this node (SPEC §2).
+     * @return false when there is nothing to retire (no own record, or it is already IDLE).
+     */
+    fun retire(battery: Int, nowSeconds: Long): Boolean {
+        val current = store.record(signer.nodeId)?.record ?: return false
+        if (current.beacon.mode == Mode.IDLE) return false
+        publish(OwnState(), null, null, battery, nowSeconds)
+        return true
     }
 }

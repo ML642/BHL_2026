@@ -113,6 +113,9 @@ class GossipAndPriorityTest {
 
         ProfileV1 pregnant = ProfileV1.builder().birthYear(0).medFlags(ProfileV1.MED_PREGNANT).build();
         assertEquals(2, Priority.base(pregnant, 2026));
+        ProfileV1 everything = ProfileV1.builder().children(1).birthYear(1950)
+                .medFlags(ProfileV1.MED_INSULIN | ProfileV1.MED_PREGNANT).build();
+        assertEquals(Priority.MAX_BASE, Priority.base(everything, 2026));
         assertTrue(Priority.compare(10, 5, 9, 1) < 0);
         assertTrue(Priority.compare(10, 1, 10, 5) < 0, "older trigger first on equal score");
     }

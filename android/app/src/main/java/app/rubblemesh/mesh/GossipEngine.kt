@@ -125,12 +125,14 @@ class GossipEngine(
             } catch (e: MalformedException) {
                 null
             }
-            when (store.upsertRecord(bytes, session.peer)) {
+            val result = store.upsertRecord(bytes, session.peer)
+            when (result) {
                 UpsertResult.NEW, UpsertResult.UPDATED -> changed++
                 UpsertResult.INVALID -> log("✗ invalid record from ${session.peer.shortId} dropped")
                 UpsertResult.STALE -> Unit
             }
-            if (header != null) markPeerHas(session, header.nodeId, header.version)
+            // A forged record must not make us believe the peer already has a high version of that node.
+            if (header != null && result != UpsertResult.INVALID) markPeerHas(session, header.nodeId, header.version)
         }
         if (changed > 0) {
             log("← ${session.peer.shortId}: $changed new record(s)")

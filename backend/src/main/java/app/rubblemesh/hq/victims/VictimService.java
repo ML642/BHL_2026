@@ -35,6 +35,8 @@ public class VictimService {
             accepted++;
             long now = now();
             Optional<Victim> existing = repository.find(report.nodeId());
+            // createdAt = 0: the node left SOS (cancelled or rescued). It updates a known victim, never adds one.
+            if (existing.isEmpty() && report.createdAt() == 0) continue;
             Victim next = existing.map(v -> v.merge(report, now)).orElseGet(() -> Victim.detected(report, now));
             if (existing.isPresent() && next == existing.get()) continue;
             repository.save(next);
@@ -68,7 +70,8 @@ public class VictimService {
     }
 
     private VictimView view(Victim v) {
-        return VictimView.of(v, Priority.score(v.basePriority(), v.createdAt(), now(), v.battery()));
+        int priority = v.createdAt() == 0 ? 0 : Priority.score(v.basePriority(), v.createdAt(), now(), v.battery());
+        return VictimView.of(v, priority);
     }
 
     private long now() {
@@ -81,9 +84,19 @@ public class VictimService {
         String mode = isKnownMode(r.mode()) ? r.mode() : Mode.SOS.name();
         List<String> tags = r.tags() == null ? List.of()
                 : r.tags().stream().filter(VictimService::isKnownTag).distinct().toList();
-        return new VictimReport(r.nodeId(), r.recordVersion(), r.createdAt(), r.lat(), r.lon(), r.accuracyM(), r.floor(),
-                r.dhDm(), Math.max(0, Math.min(100, r.battery())), mode, tags, Math.max(0, r.basePriority()),
-                r.observedAt(), r.lastRssi());
+        boolean located = isLatitude(r.lat()) && isLongitude(r.lon());
+        return new VictimReport(r.nodeId(), r.recordVersion(), r.createdAt(), located ? r.lat() : null,
+                located ? r.lon() : null, located ? r.accuracyM() : null, r.floor(), r.dhDm(),
+                Math.max(0, Math.min(100, r.battery())), mode, tags,
+                Math.max(0, Math.min(Priority.MAX_BASE, r.basePriority())), r.observedAt(), r.lastRssi());
+    }
+
+    private static boolean isLatitude(Double lat) {
+        return lat != null && lat >= -90 && lat <= 90;
+    }
+
+    private static boolean isLongitude(Double lon) {
+        return lon != null && lon >= -180 && lon <= 180;
     }
 
     private static boolean isKnownMode(String mode) {

@@ -92,14 +92,29 @@ class NearbyTransport(
         running = true
         this.mode = mode
         log("mesh start as ${self.shortId} (${mode.name})")
-        val info = EndpointInfo(self, mode).encode()
-        val advertising = AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
-        client.startAdvertising(info, Protocol.SERVICE_ID, lifecycleCallback, advertising)
-            .addOnFailureListener { logFailure("startAdvertising", it) }
+        startAdvertising()
         val discovery = DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
         client.startDiscovery(Protocol.SERVICE_ID, discoveryCallback, discovery)
             .addOnFailureListener { logFailure("startDiscovery", it) }
         publish()
+    }
+
+    /**
+     * The node's mode changed while the mesh runs (e.g. RELAY → SOS): re-advertise so peers discover the new mode in
+     * the endpointInfo. Open links are kept; stopAdvertising does not drop connections.
+     */
+    fun updateMode(mode: Mode) {
+        if (!running || mode == this.mode) return
+        this.mode = mode
+        client.stopAdvertising()
+        startAdvertising()
+    }
+
+    private fun startAdvertising() {
+        val info = EndpointInfo(self, mode).encode()
+        val advertising = AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
+        client.startAdvertising(info, Protocol.SERVICE_ID, lifecycleCallback, advertising)
+            .addOnFailureListener { logFailure("startAdvertising", it) }
     }
 
     fun stop() {

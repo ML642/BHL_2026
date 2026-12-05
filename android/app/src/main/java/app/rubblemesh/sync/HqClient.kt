@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import app.rubblemesh.protocol.Mode
 import app.rubblemesh.protocol.NodeId
 import app.rubblemesh.ui.rescuer.VictimItem
 import kotlinx.coroutines.CoroutineScope
@@ -51,20 +52,30 @@ class HqSync(
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var onChange: Job? = null
+    /** Main thread only, like [syncNow]. */
+    private var rerun = false
 
     fun syncNow() {
-        if (_status.value == SyncStatus.Running) return
+        if (_status.value == SyncStatus.Running) {
+            rerun = true // data changed mid-upload: send the newest state once this upload ends
+            return
+        }
         if (hqUrl().isBlank()) {
             _status.value = SyncStatus.Failed("set HQ URL in ⚙ Settings")
             return
         }
         _status.value = SyncStatus.Running
         scope.launch {
-            val items = victims().filter { it.isSos }
+            // SOS victims, plus retired (IDLE) records so HQ learns about a cancelled SOS or a rescued person.
+            val items = victims().filter { it.isSos || it.mode == Mode.IDLE }
             _status.value = try {
                 SyncStatus.Done(post(buildBody(items, links())), System.currentTimeMillis())
             } catch (e: Exception) { // IO, bad URL, bad JSON: all mean "not synced", shown to the rescuer
                 SyncStatus.Failed(e.message ?: e.javaClass.simpleName)
+            }
+            if (rerun) {
+                rerun = false
+                syncNow()
             }
         }
     }

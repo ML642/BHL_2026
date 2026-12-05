@@ -2,6 +2,7 @@ package app.rubblemesh.node
 
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -64,6 +65,7 @@ class NodeService : Service() {
     private val neighbours = MutableStateFlow<List<Neighbour>>(emptyList())
     private val rescuerNearby = MutableStateFlow(false)
     private var rescuerTimeout: Job? = null
+    private var retireJob: Job? = null
     private var plan: RadioPlan? = null
     private var started = false
 
@@ -93,6 +95,7 @@ class NodeService : Service() {
         scanner = BeaconScanner(this, graph.sightings::add, log)
         publisher = OwnRecordPublisher(graph.signer, graph.store)
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        registerReceiver(bluetoothReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         observe()
     }
 
@@ -107,6 +110,7 @@ class NodeService : Service() {
     override fun onDestroy() {
         if (started) {
             unregisterReceiver(batteryReceiver)
+            unregisterReceiver(bluetoothReceiver)
             transport.stop()
             advertiser.stop()
             scanner.stop()
@@ -163,16 +167,40 @@ class NodeService : Service() {
 
     private fun applyPlan(mode: Mode, next: RadioPlan) {
         if (mode == Mode.IDLE) {
-            stopSelf()
+            retire()
             return
         }
+        retireJob?.cancel()
+        retireJob = null
         val previous = plan
         plan = next
         scanner.apply(next.scan)
         if (next.mesh && !transport.isRunning) transport.start(mode)
+        if (next.mesh) transport.updateMode(mode)
         if (!next.mesh && transport.isRunning) transport.stop()
         if (next.advertise == null) advertiser.stop()
         if (previous?.advertise != next.advertise) updateBeacon(graph.ownState.state.value, battery.value, graph.store.dataHashHex.value)
+    }
+
+    /**
+     * Back to IDLE: beacon and scan stop at once, but a live own record is first replaced by a final IDLE one and
+     * the mesh stays up for [RETIRE_LINGER_MS] to carry it out, so no phantom SOS stays behind (SPEC §2).
+     */
+    private fun retire() {
+        if (retireJob != null) return
+        plan = null
+        advertiser.stop()
+        scanner.stop()
+        if (!publisher.retire(battery.value, nowSeconds())) {
+            stopSelf()
+            return
+        }
+        EventLog.add("leaving the mesh: told peers this node is no longer in SOS")
+        if (!transport.isRunning) transport.start(Mode.IDLE)
+        retireJob = scope.launch {
+            delay(RETIRE_LINGER_MS)
+            stopSelf()
+        }
     }
 
     private fun publishOwnRecord(state: app.rubblemesh.data.OwnState, ciphertext: ByteArray?) {
@@ -212,6 +240,22 @@ class NodeService : Service() {
             val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
             if (level >= 0 && scale > 0) battery.value = level * 100 / scale
+        }
+    }
+
+    /** Bluetooth switched back on after SOS: restart beacon and scan now instead of waiting for a mode change. */
+    private val bluetoothReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                BluetoothAdapter.STATE_OFF -> {
+                    scanner.onBluetoothOff()
+                    advertiser.stop()
+                }
+                BluetoothAdapter.STATE_ON -> if (plan != null) {
+                    scanner.retry()
+                    updateBeacon(graph.ownState.state.value, battery.value, graph.store.dataHashHex.value)
+                }
+            }
         }
     }
 
@@ -258,6 +302,7 @@ class NodeService : Service() {
         private const val HASH_DEBOUNCE_MS = 5_000L
         private const val NEIGHBOUR_DEBOUNCE_MS = 10_000L
         private const val RESCUER_WINDOW_MS = 60_000L
+        private const val RETIRE_LINGER_MS = 15_000L
         private val PUBLISHING_MODES = setOf(Mode.SOS, Mode.RELAY, Mode.BEACON_ONLY)
     }
 }

@@ -8,6 +8,8 @@ public final class Priority {
     public static final int ELDERLY_AGE = 70;
     public static final int MAX_HOURS = 72;
     public static final int LOW_BATTERY = 20;
+    /** Highest possible {@link #base}: every rule matched. */
+    public static final int MAX_BASE = 10;
 
     private Priority() {
     }

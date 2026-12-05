@@ -83,6 +83,10 @@ any civilian mode ──"I'm rescued" (hold 2 s)──▶ IDLE
 
 - Entering `SOS` sets `createdAt = now` (unix s) and captures position once (§5).
 - Leaving `IDLE` starts the foreground service `NodeService`; returning to `IDLE` stops it.
+- Returning to `IDLE` (cancel, "I'm rescued", relay stopped) first **retires** the own record: if it is not `IDLE`
+  yet, the node signs a final record with mode `IDLE`, `createdAt = 0` and no profile, keeps the mesh up for 15 s
+  to gossip it, then stops. Without it a cancelled or finished SOS would stay in every store as a phantom victim
+  and block other nodes' `BEACON_ONLY` (§8.3). Beacon and scan stop at once.
 
 ---
 
@@ -303,7 +307,8 @@ SOS pressed during the shaking), and the record is re-signed with it.
 
 Commands are gossiped like records (§9). Every node verifies the signature against the bundled command public key
 and drops invalid commands. Commands are kept for 24 h counted from the local `receivedAt`, so no node relies on its
-clock being right. Limit: 1000 commands.
+clock being right. Limit: 1000 commands. The ids of commands dropped by age or by the limit are remembered
+(in memory, up to 4000), so a peer that received the command later cannot hand it back again.
 
 When a node receives a **new** command, it pushes it immediately to all connected peers and bypasses the reconnect
 cooldown (§9.3). That keeps `RING` latency low across hops.
@@ -458,6 +463,8 @@ Tags derived from the profile (sent to HQ instead of the profile):
   minutes since trigger, "via <short id>". Tap the card for name, notes and emergency contact.
 - **Card actions:** `Mark downloaded` (issues `DOWNLOADED`), `Find` (§10), `Ring`.
 - **Helpers:** records with `createdAt = 0` appear in a separate grey "relays" section.
+- Battery, mode, minutes and signal come from the live beacon only when it was heard in the last 60 s;
+  otherwise from the record.
 - **Sync to HQ:** a button, plus an automatic sync when the network becomes available
   (ConnectivityManager callback). The HQ URL and API key are set in Settings.
 
@@ -510,7 +517,11 @@ Upsert by `nodeId`:
 - Record fields are replaced only when `recordVersion` is higher.
 - `observedAt` and `lastRssi` are replaced when `observedAt` is newer.
 - `battery` and `mode` follow whichever of the two is newer (they come from the live beacon as well as the record).
-- A new victim starts as `DETECTED`. Sync never changes the status.
+- A new victim starts as `DETECTED`. Sync never changes the status, except that a newer record with another
+  non-zero `createdAt` (a new SOS session of the same phone) starts again at `DETECTED`.
+- The rescuer also uploads retired records (`createdAt = 0`, mode `IDLE`, §2). They update a known victim
+  (its priority becomes 0) and never create one.
+- `basePriority` is clamped to 0…10 (§11); `lat`/`lon` outside the valid range are stored as `null`.
 - Links: upsert by `(from, to)`; replaced only when `observedAt` is newer. Malformed ids and self-loops are dropped,
   RSSI is clamped to −128…127, unknown modes become `RELAY`.
 

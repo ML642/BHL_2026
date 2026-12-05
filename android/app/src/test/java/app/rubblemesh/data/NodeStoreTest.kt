@@ -81,6 +81,8 @@ class NodeStoreTest {
         now += NodeStore.COMMAND_TTL_MS + 1
         store.addCommand(command(), peer)
         assertEquals("the 24-h-old command was pruned", 1, store.commands.value.size)
+        assertNull("a peer that got it later cannot hand it back", store.addCommand(bytes, peer))
+        assertEquals(1, store.commands.value.size)
     }
 
     @Test

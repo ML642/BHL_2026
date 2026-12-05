@@ -169,4 +169,22 @@ class NodeRulesTest {
         assertFalse(record.isSos)
         assertFalse(record.beacon.hasProfile)
     }
+
+    @Test
+    fun leavingSosRetiresTheRecordWithoutTheProfile() {
+        val publisher = OwnRecordPublisher(signer, store)
+        assertFalse("nothing published yet: nothing to retire", publisher.retire(80, now))
+
+        controller.onSos()
+        publisher.publish(own.state.value, null, byteArrayOf(1, 2, 3), 80, now)
+        assertTrue(store.record(signer.nodeId)!!.record.isSos)
+
+        controller.onCancel()
+        assertTrue(publisher.retire(80, now))
+        val record = store.record(signer.nodeId)!!.record
+        assertFalse(record.isSos)
+        assertFalse(record.hasProfile)
+        assertEquals(Mode.IDLE, record.beacon.mode)
+        assertFalse("already retired", publisher.retire(80, now))
+    }
 }

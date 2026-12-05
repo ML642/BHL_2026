@@ -127,6 +127,14 @@ class SimNode(val name: String, private val mesh: InMemoryMesh) {
         publishAndPush()
     }
 
+    /** "I'm rescued" / cancel: what NodeService does before it stops (SPEC §2). */
+    fun rescued() {
+        mode.onRescued()
+        publisher.retire(80, mesh.nowMs / 1000)
+        engine.pushAll()
+        mesh.run()
+    }
+
     /** What NodeService does on a meaningful own-state change. */
     fun publishAndPush() {
         val state = own.state.value

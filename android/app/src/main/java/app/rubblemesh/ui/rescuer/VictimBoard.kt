@@ -37,10 +37,11 @@ data class VictimItem(
     /** Short id of the peer that handed us this record, or null when we heard it directly. */
     val via: String?,
     val downloaded: Boolean,
+    /** RSSI of a live BLE sighting (last minute); null when not heard recently. */
     val lastRssi: Int?,
     /** Relay that woke by itself on an SOS (SPEC §15.4): phone present, owner may be unconscious. */
     val autoRelay: Boolean,
-    /** Unix s of the last BLE sighting, or of the record arrival when never heard. */
+    /** Unix s of a live BLE sighting (last minute), else of the record arrival. */
     val observedAt: Long,
 )
 
@@ -65,9 +66,11 @@ class VictimBoard(private val store: NodeStore, private val keys: RescuerKeys) {
     @Synchronized
     fun forget() = profileCache.clear()
 
-    private fun item(stored: StoredRecord, sighting: BeaconSighting?, rescuer: CapturedPosition?, now: Long): VictimItem {
+    private fun item(stored: StoredRecord, heard: BeaconSighting?, rescuer: CapturedPosition?, now: Long): VictimItem {
         val record = stored.record
         val beacon = record.beacon
+        // Live beacon values override the record only while fresh: an old sighting must not hide a newer record.
+        val sighting = heard?.takeIf { now * 1000 - it.wallMs <= LIVE_SIGHTING_MS }
         val profile = if (record.hasProfile) decrypt(stored) else null
         val year = Calendar.getInstance().get(Calendar.YEAR)
         val base = profile?.let { Priority.base(it, year) } ?: 0
@@ -102,12 +105,24 @@ class VictimBoard(private val store: NodeStore, private val keys: RescuerKeys) {
             downloaded = record.isSos && store.isDownloaded(record.nodeId, record.createdAt),
             lastRssi = sighting?.rssi,
             autoRelay = !record.isSos && (sighting?.beacon ?: beacon).isAutoRelay,
-            observedAt = sighting?.wallMs?.div(1000) ?: (stored.receivedAt / 1000),
+            observedAt = (sighting?.wallMs ?: stored.receivedAt) / 1000,
         )
     }
 
+    /** Caches one decrypted version per node; nothing is cached while the key bundle is missing. */
     private fun decrypt(stored: StoredRecord): ProfileV1? {
-        val key = stored.record.nodeId to stored.record.version
-        return profileCache.getOrPut(key) { keys.decryptProfile(stored.record.ciphertext, stored.record.nodeId) }
+        val node = stored.record.nodeId
+        val key = node to stored.record.version
+        if (key in profileCache) return profileCache[key]
+        if (!keys.imported.value) return null
+        val profile = keys.decryptProfile(stored.record.ciphertext, node)
+        profileCache.keys.removeAll { it.first == node }
+        profileCache[key] = profile
+        return profile
+    }
+
+    private companion object {
+        /** A beacon heard within the last minute counts as live (same window as the record's neighbours). */
+        const val LIVE_SIGHTING_MS = 60_000L
     }
 }

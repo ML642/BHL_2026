@@ -29,7 +29,8 @@ public record Victim(
 
     /**
      * Applies a report: record fields only from a higher {@code recordVersion}, observation fields only from a newer
-     * {@code observedAt}. Battery and mode follow whichever of the two is newer. Status never changes here.
+     * {@code observedAt}. Battery and mode follow whichever of the two is newer. The status is kept, except that a
+     * new SOS session (another non-zero {@code createdAt}) starts again at {@code DETECTED}.
      * Returns {@code this} when nothing changed, so repeated or out-of-order uploads are harmless.
      */
     Victim merge(VictimReport r, long now) {
@@ -37,13 +38,16 @@ public record Victim(
         boolean newerObservation = r.observedAt() > observedAt;
         if (!newerRecord && !newerObservation) return this;
 
+        boolean newSession = newerRecord && r.createdAt() != 0 && r.createdAt() != createdAt;
         Victim base = newerRecord
                 ? new Victim(nodeId, r.recordVersion(), r.createdAt(), r.lat(), r.lon(), r.accuracyM(), r.floor(),
-                        r.dhDm(), r.battery(), r.mode(), r.tags(), r.basePriority(), observedAt, lastRssi, status, now)
+                        r.dhDm(), r.battery(), r.mode(), r.tags(), r.basePriority(), observedAt, lastRssi,
+                        newSession ? Status.DETECTED : status, now)
                 : this;
         if (!newerObservation) return base;
         return new Victim(nodeId, base.recordVersion, base.createdAt, base.lat, base.lon, base.accuracyM, base.floor,
-                base.dhDm, r.battery(), r.mode(), base.tags, base.basePriority, r.observedAt(), r.lastRssi(), status, now);
+                base.dhDm, r.battery(), r.mode(), base.tags, base.basePriority, r.observedAt(), r.lastRssi(), base.status,
+                now);
     }
 
     Victim withStatus(Status next, long now) {

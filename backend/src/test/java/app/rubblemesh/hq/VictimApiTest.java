@@ -36,6 +36,13 @@ class VictimApiTest {
         return mvc.perform(post("/api/sync").header("X-Api-Key", KEY).contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
+    /** Posts one victim given as JSON fields after nodeId, e.g. {@code "recordVersion":1,...}. */
+    private ResultActions syncVictim(String nodeId, String fields) throws Exception {
+        String body = "{\"rescuerId\":\"a1b2c3d4e5f6\",\"sentAt\":1764939600,\"victims\":[{\"nodeId\":\"" + nodeId + "\","
+                + fields + "}]}";
+        return mvc.perform(post("/api/sync").header("X-Api-Key", KEY).contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
     private ResultActions victims() throws Exception {
         return mvc.perform(get("/api/victims").header("X-Api-Key", KEY));
     }
@@ -85,6 +92,39 @@ class VictimApiTest {
         setStatus("000000000004", "TEAM_ASSIGNED").andExpect(status().isOk());
         sync("000000000004", 300, 3, 90, -60);
         victims().andExpect(jsonPath("$[?(@.nodeId=='000000000004')].status").value("TEAM_ASSIGNED"));
+    }
+
+    @Test
+    void newSosSessionStartsAgainAtDetected() throws Exception {
+        sync("000000000007", 100, 3, 50, -70);
+        setStatus("000000000007", "EXTRACTED").andExpect(status().isOk());
+        syncVictim("000000000007", """
+                "recordVersion":300,"createdAt":1764950000,"battery":80,"mode":"SOS","basePriority":0,"observedAt":90""");
+        victims().andExpect(jsonPath("$[?(@.nodeId=='000000000007')].status").value("DETECTED"));
+    }
+
+    @Test
+    void leftSosUpdatesAKnownVictimButNeverAddsOne() throws Exception {
+        String retired = """
+                "recordVersion":300,"createdAt":0,"battery":80,"mode":"IDLE","basePriority":0,"observedAt":90""";
+        syncVictim("000000000008", retired).andExpect(jsonPath("$.accepted").value(1));
+        victims().andExpect(jsonPath("$[?(@.nodeId=='000000000008')]").isEmpty());
+
+        sync("000000000009", 100, 3, 50, -70);
+        syncVictim("000000000009", retired);
+        victims()
+                .andExpect(jsonPath("$[?(@.nodeId=='000000000009')].mode").value("IDLE"))
+                .andExpect(jsonPath("$[?(@.nodeId=='000000000009')].priority").value(0));
+    }
+
+    @Test
+    void outOfRangeValuesAreClamped() throws Exception {
+        syncVictim("00000000000a", """
+                "recordVersion":1,"createdAt":1764939000,"lat":999,"lon":21.0,"accuracyM":5,"battery":50,"mode":"SOS",
+                "basePriority":999,"observedAt":1""");
+        victims()
+                .andExpect(jsonPath("$[?(@.nodeId=='00000000000a' && @.lat == null && @.lon == null)]").isNotEmpty())
+                .andExpect(jsonPath("$[?(@.nodeId=='00000000000a')].priority").value(10 + 72));
     }
 
     @Test

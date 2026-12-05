@@ -150,7 +150,8 @@ private fun Home(graph: AppGraph, role: Role?, push: (Route) -> Unit) {
             )
         }
         !imported -> ImportKeysScreen(shortId, openDebug, onBack = { graph.settings.setRole(null) }) { bytes ->
-            runCatching { graph.rescuerKeys.import(bytes) }.exceptionOrNull()?.let { it.message ?: "Import failed" }
+            runCatching { graph.rescuerKeys.import(bytes); graph.victimBoard.forget() }
+                .exceptionOrNull()?.let { it.message ?: "Import failed" }
         }
         else -> RescuerHome(graph, push)
     }

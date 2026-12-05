@@ -51,6 +51,7 @@ class BeaconScanner(
     private var running: ScanPlan? = null
     private var wanted: ScanPlan? = null
     private var restartPosted = false
+    private var retryPosted = false
 
     fun apply(plan: ScanPlan?) {
         wanted = plan
@@ -69,6 +70,14 @@ class BeaconScanner(
     }
 
     fun stop() = apply(null)
+
+    /** Starts the wanted scan again, e.g. after Bluetooth came back on. No-op when it is already running. */
+    fun retry() = apply(wanted)
+
+    /** Bluetooth went off: the stack dropped our scan, so a later [retry] must start a new one. */
+    fun onBluetoothOff() {
+        running = null
+    }
 
     private fun startScan(plan: ScanPlan, now: Long) {
         val scanner = bluetooth?.takeIf { it.isEnabled }?.bluetoothLeScanner
@@ -121,12 +130,18 @@ class BeaconScanner(
 
         override fun onScanFailed(errorCode: Int) {
             log("✗ scan failed: $errorCode")
+            if (errorCode == SCAN_FAILED_ALREADY_STARTED) return // our scan is still running
             running = null
+            if (!retryPosted) {
+                retryPosted = true
+                main.postDelayed({ retryPosted = false; retry() }, RETRY_MS)
+            }
         }
     }
 
     private companion object {
         const val WINDOW_MS = 30_000L
         const val MAX_STARTS_PER_WINDOW = 4
+        const val RETRY_MS = 10_000L
     }
 }

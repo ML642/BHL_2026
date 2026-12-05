@@ -1,8 +1,10 @@
 package app.rubblemesh.mesh
 
+import app.rubblemesh.protocol.Beacon
 import app.rubblemesh.protocol.Command
 import app.rubblemesh.protocol.GossipFrame
 import app.rubblemesh.protocol.Mode
+import app.rubblemesh.protocol.NodeRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -63,6 +65,35 @@ class MeshScenariosTest {
         mesh.issue(Command.Kind.DOWNLOADED, target = e, by = d)
         assertEquals(Mode.BEACON_ONLY, a.mode.mode)
         assertEquals(Mode.BEACON_ONLY, e.mode.mode)
+    }
+
+    @Test
+    fun cancelledSosLeavesNoPhantomVictim() {
+        val e = mesh.node("E") // false alarm, cancelled right away
+        mesh.chain(e, a, b, d)
+        e.sos()
+        a.sos()
+        assertTrue(d.store.record(e.id)!!.record.isSos)
+
+        e.rescued()
+        assertFalse("the rescuer sees E is no longer in SOS", d.store.record(e.id)!!.record.isSos)
+        assertFalse(d.store.record(e.id)!!.record.hasProfile)
+
+        mesh.issue(Command.Kind.DOWNLOADED, target = a, by = d)
+        assertEquals("A does not wait for E's cancelled SOS", Mode.BEACON_ONLY, a.mode.mode)
+    }
+
+    @Test
+    fun forgedRecordDoesNotHideTheRealOneFromThatPeer() {
+        mesh.link(a, b)
+        val beacon = Beacon.builder(a.id, Mode.RELAY).build()
+        val forged = NodeRecord.unsigned(Long.MAX_VALUE / 2, 0, beacon, a.signer.publicKey, ByteArray(0))
+            .withSignature(ByteArray(64))
+            .encode()
+        a.engine.onFrame(b.id, GossipFrame.Records(listOf(forged)).encode())
+
+        a.sos()
+        assertTrue("A's real record still reaches B", b.has(a))
     }
 
     @Test

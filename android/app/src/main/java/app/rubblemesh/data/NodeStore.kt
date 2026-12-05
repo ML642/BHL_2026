@@ -46,7 +46,8 @@ data class StoreStats(
  *
  * - Nothing is stored before its signature is checked (SPEC §7, §8.2).
  * - Merge: per nodeId keep the higher version; on equal versions keep the existing one.
- * - Limits: 500 records (relays evicted first), 1000 commands kept for 24 h by local receive time.
+ * - Limits: 500 records (relays evicted first), 1000 commands kept for 24 h by local receive time. A dropped
+ *   command id is remembered, so the same command does not come back from a peer that received it later.
  *
  * Thread-safe; state is published through StateFlows for the UI and the gossip engine.
  */
@@ -59,6 +60,8 @@ class NodeStore(
     private val lock = Any()
     private val recordMap = LinkedHashMap<NodeId, StoredRecord>()
     private val commandMap = LinkedHashMap<CommandId, StoredCommand>()
+    /** Ids of commands dropped by age or by the limit, so a peer that got them later cannot hand them back. */
+    private val retiredCommands = LinkedHashSet<CommandId>()
     private var invalidRecords = 0
     private var invalidCommands = 0
 
@@ -113,10 +116,10 @@ class NodeStore(
             publishLocked(persist = false)
             return null
         }
-        if (commandMap.containsKey(command.id)) return null
+        if (commandMap.containsKey(command.id) || command.id in retiredCommands) return null
         pruneCommands()
         if (commandMap.size >= Protocol.MAX_COMMANDS) {
-            commandMap.values.minByOrNull { it.receivedAt }?.let { commandMap.remove(it.command.id) }
+            commandMap.values.minByOrNull { it.receivedAt }?.let { retireCommand(it.command.id) }
         }
         val stored = StoredCommand(command, bytes.clone(), clock(), from)
         commandMap[command.id] = stored
@@ -171,7 +174,13 @@ class NodeStore(
 
     private fun pruneCommands() {
         val cutoff = clock() - COMMAND_TTL_MS
-        commandMap.values.removeAll { it.receivedAt < cutoff }
+        commandMap.values.filter { it.receivedAt < cutoff }.forEach { retireCommand(it.command.id) }
+    }
+
+    private fun retireCommand(id: CommandId) {
+        commandMap.remove(id)
+        retiredCommands += id
+        if (retiredCommands.size > MAX_RETIRED_COMMANDS) retiredCommands.remove(retiredCommands.first())
     }
 
     private fun publishLocked(persist: Boolean = true) {
@@ -188,5 +197,7 @@ class NodeStore(
 
     companion object {
         const val COMMAND_TTL_MS = 24 * 3600 * 1000L
+        /** 16 bytes each: a few seconds of memory for far more ids than one disaster produces. */
+        const val MAX_RETIRED_COMMANDS = 4 * Protocol.MAX_COMMANDS
     }
 }
