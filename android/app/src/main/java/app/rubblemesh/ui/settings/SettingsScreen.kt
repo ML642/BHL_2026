@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Switch
@@ -44,6 +43,7 @@ import app.rubblemesh.ui.components.Numeric
 import app.rubblemesh.ui.components.Palette
 import app.rubblemesh.ui.components.SectionTitle
 import app.rubblemesh.ui.components.SheetScreen
+import app.rubblemesh.ui.components.SwitchRow
 
 data class SettingsUi(
     val role: AppRole?,
@@ -127,27 +127,6 @@ private fun guardText(ui: SettingsUi): String = when {
     !ui.guardStatus.running -> "Starting…"
     ui.guardStatus.barometer -> "On · barometer ready: fall height will be measured."
     else -> "On · no barometer on this phone: shaking trigger only."
-}
-
-/** Grey card: title and an explanation on the left, a red-when-on switch on the right. */
-@Composable
-private fun SwitchRow(title: String, caption: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .clip(AppShapes.Card)
-            .background(Palette.Surface)
-            .toggleable(checked, role = Role.Switch, onValueChange = onChange)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            if (caption != null) Text(caption, fontSize = 15.sp, lineHeight = 20.sp, color = Palette.Muted)
-        }
-        Switch(checked = checked, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = Palette.Red))
-    }
 }
 
 /** Peer short id, a status dot with its word (colour is never the only signal), and the allow-list switch. */

@@ -7,7 +7,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-/** Fan-out of {@code victim} and {@code link} events to every open dashboard, with a 15 s heartbeat (SPEC §13.4). */
+/** Fan-out of {@code victim}, {@code link} and {@code rescuer} events to every open dashboard, with a 15 s heartbeat (SPEC §13.4). */
 @Component
 public class SseHub {
     private final List<SseEmitter> emitters = new CopyOnWriteArrayList<>();
@@ -27,6 +27,10 @@ public class SseHub {
 
     public void publishLink(Object link) {
         broadcast(SseEmitter.event().name("link").data(link));
+    }
+
+    public void publishRescuer(Object rescuer) {
+        broadcast(SseEmitter.event().name("rescuer").data(rescuer));
     }
 
     @Scheduled(fixedRate = 15_000)

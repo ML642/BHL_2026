@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import app.rubblemesh.data.CapturedPosition
 import app.rubblemesh.protocol.Mode
 import app.rubblemesh.protocol.NodeId
 import app.rubblemesh.ui.rescuer.VictimItem
@@ -32,8 +33,8 @@ sealed interface SyncStatus {
 }
 
 /**
- * Uploads derived victim fields to HQ (SPEC §13.1): score, tags, position, status, plus the RSSI neighbour graph.
- * Never the profile.
+ * Uploads derived victim fields to HQ (SPEC §13.1): score, tags, position, status, plus the RSSI neighbour graph
+ * and this rescuer phone's own GPS fix for the dashboard map. Never the profile.
  * Runs on demand (Sync button), whenever a network becomes available, and while on duty whenever the mesh brings
  * news (at most once per [MIN_INTERVAL_MS]). Event-driven: nothing runs while nothing changes.
  */
@@ -45,6 +46,8 @@ class HqSync(
     private val victims: () -> List<VictimItem>,
     /** RSSI neighbour graph for the dashboard (SPEC §14). */
     private val links: () -> List<MeshLink>,
+    /** This phone's last one-shot fix (no continuous GPS); sent as `rescuer` so HQ can draw the team. */
+    private val rescuerPosition: () -> CapturedPosition?,
     private val scope: CoroutineScope,
 ) {
     private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
@@ -69,7 +72,7 @@ class HqSync(
             // SOS victims, plus retired (IDLE) records so HQ learns about a cancelled SOS or a rescued person.
             val items = victims().filter { it.isSos || it.mode == Mode.IDLE }
             _status.value = try {
-                SyncStatus.Done(post(buildBody(items, links())), System.currentTimeMillis())
+                SyncStatus.Done(post(buildBody(items, links(), rescuerPosition())), System.currentTimeMillis())
             } catch (e: Exception) { // IO, bad URL, bad JSON: all mean "not synced", shown to the rescuer
                 SyncStatus.Failed(e.message ?: e.javaClass.simpleName)
             }
@@ -112,7 +115,7 @@ class HqSync(
         callback = null
     }
 
-    private fun buildBody(items: List<VictimItem>, meshLinks: List<MeshLink>): String {
+    private fun buildBody(items: List<VictimItem>, meshLinks: List<MeshLink>, here: CapturedPosition?): String {
         val victims = JSONArray()
         items.forEach { v ->
             victims.put(
@@ -144,12 +147,16 @@ class HqSync(
                     .put("fromMode", l.fromMode.name),
             )
         }
-        return JSONObject()
+        val body = JSONObject()
             .put("rescuerId", rescuerId.hex)
             .put("sentAt", System.currentTimeMillis() / 1000)
             .put("victims", victims)
             .put("links", links)
-            .toString()
+        // A home-address fallback is not where the rescuer is: only a real fix goes on the map.
+        here?.takeIf { !it.fromHome }?.let {
+            body.put("rescuer", JSONObject().put("lat", it.lat).put("lon", it.lon).put("accuracyM", it.accuracyM))
+        }
+        return body.toString()
     }
 
     private suspend fun post(body: String): Int = withContext(Dispatchers.IO) {

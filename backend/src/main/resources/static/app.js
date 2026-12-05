@@ -1,5 +1,5 @@
 // RubbleMesh HQ dashboard (SPEC §14). Plain JS, no build step.
-// Live updates over SSE; falls back to polling GET /api/victims and /api/links every 5 s while SSE is down.
+// Live updates over SSE; falls back to polling GET /api/victims, /api/links and /api/rescuers every 5 s while SSE is down.
 'use strict';
 
 const KEY_STORAGE = 'rm.apiKey';
@@ -8,12 +8,19 @@ const STATUS_COLOR = { DETECTED: '#e53935', TEAM_ASSIGNED: '#f9a825', EXTRACTED:
 const STATUS_LABEL = { DETECTED: 'Detected', TEAM_ASSIGNED: 'Team assigned', EXTRACTED: 'Extracted' };
 
 const STALE_LINK_S = 600;
+const RESCUER_COLOR = '#1e88e5';
+const STALE_RESCUER_S = 1800; // a fix older than 30 min is drawn faded: the team has probably moved on
+const SHOW_RESCUERS_STORAGE = 'rm.showRescuers';
 
 const victims = new Map(); // nodeId -> victim
 const links = new Map(); // "from>to" -> link (directed, as reported)
 const layout = new Map(); // nodeId -> {x, y}: kept between renders so the graph does not jump
 let view = 'map';
 const markers = new Map(); // nodeId -> Leaflet marker
+const rescuers = new Map(); // rescuerId -> {rescuerId, lat, lon, accuracyM, updatedAt}
+const rescuerMarkers = new Map(); // rescuerId -> {dot, area}: blue dot plus GPS accuracy circle
+let rescuerLayer = null; // Leaflet layer group, on the map only while the toggle is on
+let showRescuers = localStorage.getItem(SHOW_RESCUERS_STORAGE) !== 'off';
 let map = null;
 let pollTimer = null;
 let fittedOnce = false;
@@ -44,13 +51,20 @@ document.getElementById('key-form').addEventListener('submit', (e) => {
 // ---------------------------------------------------------------- data
 
 async function loadAll() {
-  const [victimRes, linkRes] = await Promise.all([api('/api/victims'), api('/api/links')]);
+  const [victimRes, linkRes, rescuerRes] = await Promise.all([api('/api/victims'), api('/api/links'), api('/api/rescuers')]);
   const list = await victimRes.json();
   victims.clear();
   list.forEach((v) => victims.set(v.nodeId, v));
   links.clear();
   (await linkRes.json()).forEach((l) => links.set(`${l.from}>${l.to}`, l));
+  rescuers.clear();
+  (await rescuerRes.json()).forEach((r) => rescuers.set(r.rescuerId, r));
   render();
+}
+
+function upsertRescuer(r) {
+  rescuers.set(r.rescuerId, r);
+  renderRescuers();
 }
 
 function upsertLink(l) {
@@ -79,6 +93,7 @@ function connectStream() {
   };
   source.addEventListener('victim', (e) => upsert(JSON.parse(e.data)));
   source.addEventListener('link', (e) => upsertLink(JSON.parse(e.data)));
+  source.addEventListener('rescuer', (e) => upsertRescuer(JSON.parse(e.data)));
   source.onerror = () => {
     setLive('poll', 'polling');
     startPolling(); // poll until the stream is back
@@ -142,6 +157,7 @@ function render() {
   document.getElementById('counts').textContent =
     `${counts.DETECTED} detected · ${counts.TEAM_ASSIGNED} team assigned · ${counts.EXTRACTED} extracted`;
   renderMap();
+  renderRescuers();
   renderGraph();
 }
 
@@ -185,6 +201,8 @@ function initMap() {
     maxZoom: 19,
     attribution: '&copy; OpenStreetMap contributors',
   }).addTo(map);
+  rescuerLayer = L.layerGroup();
+  if (showRescuers) rescuerLayer.addTo(map);
 }
 
 function popup(v) {
@@ -213,11 +231,62 @@ function renderMap() {
     }
     m.setLatLng([v.lat, v.lon]).setStyle(style).setRadius(style.radius).bindPopup(popup(v));
   });
-  if (!fittedOnce && located.length) {
-    map.fitBounds(L.latLngBounds(located.map((v) => [v.lat, v.lon])).pad(0.5), { maxZoom: 18 });
-    fittedOnce = true;
-  }
+  fitOnce();
 }
+
+/** Frames the first points that arrive (victims, plus rescuers while shown); later updates keep the user's view. */
+function fitOnce() {
+  if (fittedOnce) return;
+  const points = sorted().filter((v) => v.lat !== null && v.lon !== null).map((v) => [v.lat, v.lon]);
+  if (showRescuers) rescuers.forEach((r) => points.push([r.lat, r.lon]));
+  if (!points.length) return;
+  map.fitBounds(L.latLngBounds(points).pad(0.5), { maxZoom: 18 });
+  fittedOnce = true;
+}
+
+// ---------------------------------------------------------------- rescuers on the map
+// Blue dots: each rescuer phone's own GPS fix, sent with every Sync (SPEC §13.1 rescuer). Toggle hides them.
+
+function rescuerPopup(r) {
+  const ageMin = minutesSince(r.updatedAt);
+  const div = el('div');
+  div.append(el('b', null, `Rescuer ${shortId(r.rescuerId)}`),
+    el('div', null, [r.accuracyM ? `±${r.accuracyM} m` : 'accuracy unknown', `synced ${ageMin} min ago`].join(' · ')));
+  return div;
+}
+
+function renderRescuers() {
+  document.getElementById('rescuer-count').textContent = rescuers.size ? `· ${rescuers.size}` : '';
+  if (!map) return;
+  const now = Date.now() / 1000;
+  rescuers.forEach((r) => {
+    const opacity = now - r.updatedAt > STALE_RESCUER_S ? 0.4 : 1;
+    let m = rescuerMarkers.get(r.rescuerId);
+    if (!m) {
+      m = {
+        area: L.circle([r.lat, r.lon], { radius: 1, color: RESCUER_COLOR, weight: 1, fillOpacity: 0.12, interactive: false }),
+        dot: L.circleMarker([r.lat, r.lon], { radius: 9, color: '#fff', weight: 3, fillColor: RESCUER_COLOR, fillOpacity: 1 })
+          .bindTooltip(shortId(r.rescuerId), { permanent: true, direction: 'right', offset: [10, 0], className: 'rescuer-label' }),
+      };
+      m.area.addTo(rescuerLayer);
+      m.dot.addTo(rescuerLayer);
+      rescuerMarkers.set(r.rescuerId, m);
+    }
+    m.area.setLatLng([r.lat, r.lon]).setRadius(r.accuracyM || 0).setStyle({ opacity: opacity * 0.6, fillOpacity: opacity * 0.12 });
+    m.dot.setLatLng([r.lat, r.lon]).setStyle({ opacity, fillOpacity: opacity }).bindPopup(rescuerPopup(r));
+  });
+  fitOnce();
+}
+
+function setShowRescuers(on) {
+  showRescuers = on;
+  localStorage.setItem(SHOW_RESCUERS_STORAGE, on ? 'on' : 'off');
+  document.getElementById('toggle-rescuers').setAttribute('aria-pressed', String(on));
+  if (!rescuerLayer) return;
+  if (on) { rescuerLayer.addTo(map); fitOnce(); } else rescuerLayer.remove();
+}
+
+document.getElementById('toggle-rescuers').onclick = () => setShowRescuers(!showRescuers);
 
 function focusOnMap(nodeId) {
   const m = markers.get(nodeId);
@@ -347,6 +416,7 @@ function showView(next) {
   document.getElementById('view-mesh').classList.toggle('active', next === 'mesh');
   document.getElementById('map').hidden = next !== 'map';
   document.getElementById('mesh').hidden = next !== 'mesh';
+  document.getElementById('map-tools').hidden = next !== 'map';
   if (next === 'map' && map) map.invalidateSize();
   renderGraph();
 }
@@ -365,5 +435,6 @@ function start() {
 }
 
 initMap();
+setShowRescuers(showRescuers);
 setInterval(render, 60_000); // keep "min since SOS" and priorities fresh
 if (apiKey()) start(); else askForKey();

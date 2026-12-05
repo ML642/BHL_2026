@@ -54,6 +54,18 @@ main { flex: 1; display: flex; min-height: 0; }
 }
 #views button.active { background: #1e88e5; }
 
+#map-tools { position: absolute; top: 56px; right: 10px; z-index: 1000; }
+.toggle {
+  font: 700 15px system-ui, sans-serif; padding: 8px 14px; border: 2px solid #1e88e5; border-radius: 6px;
+  background: #333; color: var(--text); cursor: pointer; opacity: 0.6;
+}
+.toggle[aria-pressed="true"] { background: #1e88e5; opacity: 1; }
+.dot.rescuer-gps { background: #1e88e5; border: 2px solid #fff; }
+.rescuer-label {
+  background: #1e88e5; color: #fff; border: 0; font: 700 12px monospace; padding: 1px 5px; box-shadow: none;
+}
+.rescuer-label::before { display: none; }
+
 #mesh { position: absolute; inset: 0; background: var(--bg); }
 #graph { width: 100%; height: 100%; display: block; }
 #graph .edge { stroke: #9e9e9e; }

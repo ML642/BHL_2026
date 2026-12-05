@@ -85,6 +85,7 @@ class AppGraph(app: Application) {
             victimBoard.items(store.records.value, sightings.sightings.value, rescuerPosition.value, System.currentTimeMillis() / 1000)
         },
         links = { MeshLinks.collect(store.records.value, sightings.sightings.value, self, SystemClock.elapsedRealtime()) },
+        rescuerPosition = { rescuerPosition.value },
         scope = scope,
     )
 

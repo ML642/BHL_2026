@@ -2,6 +2,8 @@ package app.rubblemesh.hq.api;
 
 import app.rubblemesh.hq.links.LinkService;
 import app.rubblemesh.hq.links.MeshLink;
+import app.rubblemesh.hq.rescuers.RescuerPosition;
+import app.rubblemesh.hq.rescuers.RescuerService;
 import app.rubblemesh.hq.stream.SseHub;
 import app.rubblemesh.hq.victims.Status;
 import app.rubblemesh.hq.victims.VictimReport;
@@ -27,11 +29,13 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 public class VictimController {
     private final VictimService victims;
     private final LinkService links;
+    private final RescuerService rescuers;
     private final SseHub hub;
 
-    public VictimController(VictimService victims, LinkService links, SseHub hub) {
+    public VictimController(VictimService victims, LinkService links, RescuerService rescuers, SseHub hub) {
         this.victims = victims;
         this.links = links;
+        this.rescuers = rescuers;
         this.hub = hub;
     }
 
@@ -39,7 +43,14 @@ public class VictimController {
     public Map<String, Integer> sync(@RequestBody VictimReport.SyncRequest request) {
         List<VictimReport> reports = request.victims() == null ? List.of() : request.victims();
         int accepted = victims.sync(reports);
-        return Map.of("accepted", accepted, "acceptedLinks", links.sync(request.links()));
+        int rescuer = rescuers.report(request.rescuerId(), request.sentAt(), request.rescuer()) ? 1 : 0;
+        return Map.of("accepted", accepted, "acceptedLinks", links.sync(request.links()), "acceptedRescuer", rescuer);
+    }
+
+    /** Rescuer phones' last GPS fix for the dashboard map (SPEC §13.6). */
+    @GetMapping("/rescuers")
+    public List<RescuerPosition> rescuers() {
+        return rescuers.list();
     }
 
     /** RSSI neighbour graph for the dashboard (SPEC §13.5). */

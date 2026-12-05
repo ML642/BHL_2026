@@ -26,6 +26,11 @@
         <button id="view-mesh" role="tab">Mesh graph</button>
       </div>
       <div id="map"></div>
+      <div id="map-tools">
+        <button id="toggle-rescuers" class="toggle" aria-pressed="true" title="Show or hide rescuer phones (last GPS fix sent with Sync)">
+          <i class="dot rescuer-gps"></i>Rescuers <span id="rescuer-count"></span>
+        </button>
+      </div>
       <p id="map-offline" hidden>Map tiles need internet. The list on the right is live.</p>
       <div id="mesh" hidden>
         <svg id="graph" aria-label="Who hears whom over Bluetooth"></svg>

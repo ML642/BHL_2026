@@ -1,6 +1,7 @@
 package app.rubblemesh.hq.victims;
 
 import app.rubblemesh.hq.links.MeshLink;
+import app.rubblemesh.hq.rescuers.RescuerReport;
 import java.util.List;
 
 /**
@@ -23,7 +24,11 @@ public record VictimReport(
         long observedAt,
         Integer lastRssi) {
 
-    /** {@code links} is the RSSI neighbour graph (SPEC §13.1); absent in uploads from older apps. */
-    public record SyncRequest(String rescuerId, long sentAt, List<VictimReport> victims, List<MeshLink> links) {
+    /**
+     * {@code links} is the RSSI neighbour graph and {@code rescuer} the rescuer phone's own fix (SPEC §13.1);
+     * both are absent in uploads from older apps.
+     */
+    public record SyncRequest(String rescuerId, long sentAt, List<VictimReport> victims, List<MeshLink> links,
+            RescuerReport rescuer) {
     }
 }

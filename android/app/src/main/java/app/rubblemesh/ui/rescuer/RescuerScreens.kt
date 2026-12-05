@@ -119,6 +119,7 @@ fun VictimListScreen(
     onSettings: () -> Unit,
     onDuty: (Boolean) -> Unit,
     onSync: () -> Unit,
+    onMeshGraph: () -> Unit,
     onOpen: (VictimItem) -> Unit,
     onDownloaded: (VictimItem) -> Unit,
     onFind: (VictimItem) -> Unit,
@@ -139,6 +140,7 @@ fun VictimListScreen(
             if (ui.onDuty) BigButton("Stop", ButtonKind.Secondary, Modifier.weight(0.5f), height = 60.dp, fontSize = 18.sp) { onDuty(false) }
         }
         (ui.sync as? SyncStatus.Failed)?.let { Notice("Sync: ${it.reason}") }
+        BigButton("Mesh graph: who relays whom", ButtonKind.Secondary, height = 56.dp, fontSize = 18.sp, onClick = onMeshGraph)
         if (!ui.positionKnown) {
             // Victim positions are offsets inside a grid cell, resolved against ours (SPEC §5): no fix, no map.
             Notice(

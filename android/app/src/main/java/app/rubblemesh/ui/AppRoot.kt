@@ -1,6 +1,7 @@
 package app.rubblemesh.ui
 
 import android.widget.Toast
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.rubblemesh.AppGraph
 import app.rubblemesh.data.Role
+import app.rubblemesh.mesh.PeerView
 import app.rubblemesh.node.EventLog
 import app.rubblemesh.node.GuardService
 import app.rubblemesh.protocol.Command
@@ -29,7 +31,10 @@ import app.rubblemesh.ui.civilian.CivilianUi
 import app.rubblemesh.ui.debug.DebugScreen
 import app.rubblemesh.ui.debug.DebugUi
 import app.rubblemesh.ui.finder.FinderScreen
+import app.rubblemesh.sync.MeshLinks
 import app.rubblemesh.ui.rescuer.ImportKeysScreen
+import app.rubblemesh.ui.rescuer.MeshGraph
+import app.rubblemesh.ui.rescuer.MeshGraphScreen
 import app.rubblemesh.ui.rescuer.RescuerUi
 import app.rubblemesh.ui.rescuer.VictimDetailScreen
 import app.rubblemesh.ui.rescuer.VictimItem
@@ -51,6 +56,7 @@ private sealed interface Route {
     data object EditProfile : Route
     data class Detail(val node: NodeId) : Route
     data class Finder(val node: NodeId) : Route
+    data object MeshGraph : Route
 }
 
 /** Navigation: a tiny back stack over the role's home screen. All state comes from [AppGraph] flows. */
@@ -95,6 +101,13 @@ fun AppRoot(graph: AppGraph) {
             VictimDetailScreen(
                 victims.firstOrNull { it.nodeId == route.node }, shortId, pop, openDebug,
                 onDownloaded = actions.downloaded, onFind = actions.find, onRing = actions.ring, onRingStop = actions.ringStop,
+            )
+        }
+        Route.MeshGraph -> {
+            val showNames by graph.settings.graphNames.collectAsStateWithLifecycle()
+            MeshGraphScreen(
+                rememberMeshGraph(graph), shortId, showNames, graph.settings::setGraphNames,
+                onBack = pop, onDebug = openDebug, onOpen = { push(Route.Detail(it)) },
             )
         }
         is Route.Finder -> {
@@ -185,6 +198,7 @@ private fun RescuerHome(graph: AppGraph, push: (Route) -> Unit) {
                 graph.hqSync.syncNow()
             }
         },
+        onMeshGraph = { push(Route.MeshGraph) },
         onOpen = { push(Route.Detail(it.nodeId)) },
         onDownloaded = actions.downloaded,
         onFind = actions.find,
@@ -233,6 +247,20 @@ private fun rememberVictims(graph: AppGraph): List<VictimItem> {
     }
     return remember(records, commands, sightings, position, tick) {
         graph.victimBoard.items(records, sightings, position, System.currentTimeMillis() / 1000)
+    }
+}
+
+/** Mesh graph for the rescuer: rebuilt with the victim list, and when Nearby links come or go. */
+@Composable
+private fun rememberMeshGraph(graph: AppGraph): MeshGraph {
+    val victims = rememberVictims(graph)
+    val records by graph.store.records.collectAsStateWithLifecycle()
+    val sightings by graph.sightings.sightings.collectAsStateWithLifecycle()
+    val peers: List<PeerView> by graph.meshPeers.collectAsStateWithLifecycle()
+    return remember(victims, records, sightings, peers) {
+        val links = MeshLinks.collect(records, sightings, graph.self, SystemClock.elapsedRealtime())
+        val receivedFrom = records.mapNotNull { r -> r.receivedFrom?.let { r.record.nodeId to it } }.toMap()
+        MeshGraph.build(graph.self, victims, links, receivedFrom, peers)
     }
 }
 

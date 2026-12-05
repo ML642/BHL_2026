@@ -465,6 +465,11 @@ Tags derived from the profile (sent to HQ instead of the profile):
 - **Helpers:** records with `createdAt = 0` appear in a separate grey "relays" section.
 - Battery, mode, minutes and signal come from the live beacon only when it was heard in the last 60 s;
   otherwise from the record.
+- **Mesh graph:** who is connected through whom. This phone in the centre; victims red (green once downloaded),
+  relays grey, rescuers blue. Solid edge = a Nearby link of this phone (open now, or a record arrived over it);
+  dashed edge = BLE hearing from the nodes' signed neighbour lists and this phone's own scan, labelled in dBm.
+  Tap a node to highlight the shortest route to it (mesh links first). Labels show the decrypted name
+  (`displayName`) or the short id; a "Show names" switch toggles them. Names stay in memory on this phone only.
 - **Sync to HQ:** a button, plus an automatic sync when the network becomes available
   (ConnectivityManager callback). The HQ URL and API key are set in Settings.
 
@@ -506,11 +511,18 @@ Optional `links` (RSSI neighbour graph, §14), next to `victims`:
 ]
 ```
 
-One entry per directed pair: every neighbour in every record the rescuer holds (`observedAt` = record version in s,
+Optional `rescuer`: the rescuer phone's own one-shot GPS fix (taken on opening the list, Start search and Sync;
+no continuous GPS). Omitted without a fix or when the fix is only the profile's home address.
+
+```json
+"rescuer": { "lat": 52.2301, "lon": 21.0119, "accuracyM": 12 }
+```
+
+`links`: one entry per directed pair: every neighbour in every record the rescuer holds (`observedAt` = record version in s,
 `fromMode` = the record's mode), plus what the rescuer phone itself heard in the last 2 min (`from` = rescuerId,
 `fromMode = RESCUER`). Node ids and RSSI only.
 
-Response: `{ "accepted": <victims>, "acceptedLinks": <links> }`.
+Response: `{ "accepted": <victims>, "acceptedLinks": <links>, "acceptedRescuer": 0|1 }`.
 
 Upsert by `nodeId`:
 
@@ -524,6 +536,8 @@ Upsert by `nodeId`:
 - `basePriority` is clamped to 0…10 (§11); `lat`/`lon` outside the valid range are stored as `null`.
 - Links: upsert by `(from, to)`; replaced only when `observedAt` is newer. Malformed ids and self-loops are dropped,
   RSSI is clamped to −128…127, unknown modes become `RELAY`.
+- Rescuer position: upsert by `rescuerId`, replaced only when `sentAt` is newer (`updatedAt = sentAt`).
+  Malformed ids, missing or out-of-range `lat`/`lon` are dropped; a negative `accuracyM` becomes `null`.
 
 Uploads may arrive out of order and repeat. Both must be harmless.
 
@@ -540,11 +554,16 @@ Body `{ "status": "TEAM_ASSIGNED" }`. Only forward transitions are allowed
 ### 13.4 `GET /api/stream`
 
 Server-Sent Events. Event `victim` with the same object as in `GET /api/victims`, sent after every upsert or status
-change. Event `link` with one link object (§13.5) after every link upsert. A comment heartbeat goes out every 15 s.
+change. Event `link` with one link object (§13.5) after every link upsert. Event `rescuer` with one rescuer object
+(§13.6) after every rescuer position upsert. A comment heartbeat goes out every 15 s.
 
 ### 13.5 `GET /api/links`
 
 Array of every stored directed link `{ from, to, rssi, observedAt, fromMode }`. The dashboard decides what is stale.
+
+### 13.6 `GET /api/rescuers`
+
+Array of `{ rescuerId, lat, lon, accuracyM, updatedAt }`, one per rescuer phone that ever sent a fix.
 
 ---
 
@@ -553,12 +572,15 @@ Array of every stored directed link `{ from, to, rssi, observedAt, fromMode }`. 
 `backend/src/main/resources/static/`: plain HTML/JS with Leaflet, no build step.
 
 - **Map:** marker colour = status, marker size = priority. Popup: short id, tags, floor, `dh`, minutes since trigger.
+- **Rescuers on the map:** blue dots with a white rim and the short id, plus a faint GPS-accuracy circle
+  (§13.6). Fixes older than 30 min are faded. A "Rescuers" button shows or hides them; the choice is kept in
+  `localStorage`.
 - **Side list:** sorted by priority, with status buttons (`Assign team`, `Extracted`).
 - **Mesh graph** (tab next to the map): who hears whom over BLE. Nodes: victims (status colour), relays (grey),
   rescuers (blue squares). Both directions of a pair merge into one edge labelled with the best RSSI; a stronger
   signal pulls the nodes closer in a force layout; edges older than 10 min are dashed. Plain SVG, no library.
   It needs no GPS, so it works indoors where the map has no points.
-- **Live updates:** over SSE, with a fallback to polling `GET /api/victims` and `GET /api/links` every 5 s if SSE
+- **Live updates:** over SSE, with a fallback to polling `GET /api/victims`, `GET /api/links` and `GET /api/rescuers` every 5 s if SSE
   drops.
 - **Map tiles:** OSM tiles need internet. Keep a static screenshot of the map as a fallback slide.
 

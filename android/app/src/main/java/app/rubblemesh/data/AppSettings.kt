@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class Role { CIVILIAN, RESCUER }
 
-/** User settings: role, HQ connection, the demo allow-list, auto-relay and Guard mode (SPEC §12, §15.4, §16). */
+/** User settings: role, HQ connection, the demo allow-list, auto-relay, Guard mode and mesh graph labels (SPEC §12, §15.4, §16). */
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -35,6 +35,10 @@ class AppSettings(context: Context) {
     private val _guard = MutableStateFlow(prefs.getBoolean(KEY_GUARD, false))
     /** S2 Guard mode: opt-in barometer history and shaking trigger (SPEC §15.4). */
     val guard: StateFlow<Boolean> = _guard.asStateFlow()
+
+    private val _graphNames = MutableStateFlow(prefs.getBoolean(KEY_GRAPH_NAMES, true))
+    /** Rescuer mesh graph labels nodes with the decrypted name instead of the short id. */
+    val graphNames: StateFlow<Boolean> = _graphNames.asStateFlow()
 
     /** Wall-clock ms until which auto-relay ignores SOS beacons, after the owner stopped relaying by hand. */
     var autoRelaySnoozedUntilMs: Long
@@ -62,6 +66,11 @@ class AppSettings(context: Context) {
     fun setGuard(on: Boolean) {
         prefs.edit { putBoolean(KEY_GUARD, on) }
         _guard.value = on
+    }
+
+    fun setGraphNames(on: Boolean) {
+        prefs.edit { putBoolean(KEY_GRAPH_NAMES, on) }
+        _graphNames.value = on
     }
 
     fun setAllowed(node: NodeId, allowed: Boolean) {
@@ -104,6 +113,7 @@ class AppSettings(context: Context) {
         const val KEY_AUTO_RELAY = "auto_relay"
         const val KEY_AUTO_RELAY_SNOOZE = "auto_relay_snooze"
         const val KEY_GUARD = "guard"
+        const val KEY_GRAPH_NAMES = "graph_names"
         const val DEFAULT_HQ_URL = ""
         const val DEFAULT_API_KEY = "rubblemesh-demo"
     }

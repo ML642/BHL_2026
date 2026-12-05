@@ -26,3 +26,12 @@ CREATE TABLE IF NOT EXISTS mesh_link (
     from_mode   VARCHAR(16) NOT NULL,
     PRIMARY KEY (from_id, to_id)
 );
+
+-- Rescuer phones' own GPS fix (SPEC §13.1 rescuer, §14 map): one row per rescuer, newest upload wins.
+CREATE TABLE IF NOT EXISTS rescuer (
+    rescuer_id  VARCHAR(12)      PRIMARY KEY,
+    lat         DOUBLE PRECISION NOT NULL,
+    lon         DOUBLE PRECISION NOT NULL,
+    accuracy_m  INT,
+    updated_at  BIGINT           NOT NULL
+);

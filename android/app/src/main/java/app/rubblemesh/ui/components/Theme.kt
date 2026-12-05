@@ -44,6 +44,8 @@ object Palette {
     val Scrim = Color.Black.copy(alpha = 0.4f)
     val Green = Color(0xFF30B05A)
     val Yellow = Color(0xFFF5B400)
+    /** Rescuers in the mesh graph, the same blue as on the HQ dashboard. */
+    val Blue = Color(0xFF1E88E5)
     /** Finder background when the signal is weakest (SPEC §10); blends into [Red] as it gets hotter. */
     val Cold = Color(0xFF3A3A3C)
 }
