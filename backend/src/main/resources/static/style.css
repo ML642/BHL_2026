@@ -46,6 +46,30 @@ main { flex: 1; display: flex; min-height: 0; }
 
 #map-wrap { flex: 2; position: relative; }
 #map { position: absolute; inset: 0; }
+
+#views { position: absolute; top: 10px; right: 10px; z-index: 1000; display: flex; gap: 4px; }
+#views button {
+  font: 700 15px system-ui, sans-serif; padding: 8px 14px; border: 0; border-radius: 6px;
+  background: #333; color: var(--text); cursor: pointer;
+}
+#views button.active { background: #1e88e5; }
+
+#mesh { position: absolute; inset: 0; background: var(--bg); }
+#graph { width: 100%; height: 100%; display: block; }
+#graph .edge { stroke: #9e9e9e; }
+#graph .edge.stale { stroke-dasharray: 6 6; opacity: 0.45; }
+#graph .edge-label { fill: var(--muted); font: 12px monospace; text-anchor: middle; }
+#graph .node { stroke: #000; stroke-width: 2; }
+#graph .node-label { fill: #fff; font: 700 13px monospace; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+#legend {
+  position: absolute; left: 10px; bottom: 10px; display: flex; flex-wrap: wrap; gap: 14px;
+  color: var(--muted); font-size: 13px; background: rgba(0, 0, 0, 0.6); padding: 6px 10px; border-radius: 6px;
+}
+.dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.dot.victim { background: var(--detected); }
+.dot.relay { background: #757575; }
+.dot.rescuer { background: #1e88e5; border-radius: 2px; }
+#mesh-empty { position: absolute; top: 40%; width: 100%; text-align: center; color: var(--muted); }
 #map-offline { padding: 20px; color: var(--muted); }
 
 aside { flex: 1; min-width: 340px; padding: 16px; overflow-y: auto; }

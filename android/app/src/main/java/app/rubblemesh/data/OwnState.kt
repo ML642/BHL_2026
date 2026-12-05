@@ -23,6 +23,10 @@ data class OwnState(
     /** Unix s of the SOS trigger; 0 when not in an SOS session. */
     val createdAt: Long = 0,
     val position: CapturedPosition? = null,
+    /** RELAY switched on by itself after hearing an SOS (SPEC §15.4 S1); the owner may be unconscious. */
+    val autoRelay: Boolean = false,
+    /** Height change at the collapse in decimetres from Guard mode's barometer (SPEC §5.4); 0 = unknown. */
+    val dhDm: Int = 0,
 )
 
 /** Persistence seam so mode rules can be unit-tested without Android. */
@@ -62,12 +66,16 @@ class PrefsOwnStateStore(context: Context) : OwnStateStore {
         } else {
             null
         }
-        return OwnState(mode, prefs.getLong(KEY_CREATED_AT, 0), position)
+        return OwnState(
+            mode, prefs.getLong(KEY_CREATED_AT, 0), position, prefs.getBoolean(KEY_AUTO_RELAY, false), prefs.getInt(KEY_DH_DM, 0),
+        )
     }
 
     private fun write(s: OwnState) = prefs.edit(commit = true) {
         putString(KEY_MODE, s.mode.name)
         putLong(KEY_CREATED_AT, s.createdAt)
+        putBoolean(KEY_AUTO_RELAY, s.autoRelay)
+        putInt(KEY_DH_DM, s.dhDm)
         val p = s.position
         if (p == null) {
             remove(KEY_LAT)
@@ -87,5 +95,7 @@ class PrefsOwnStateStore(context: Context) : OwnStateStore {
         const val KEY_LON = "lon"
         const val KEY_ACCURACY = "accuracy"
         const val KEY_FROM_HOME = "from_home"
+        const val KEY_AUTO_RELAY = "auto_relay"
+        const val KEY_DH_DM = "dh_dm"
     }
 }

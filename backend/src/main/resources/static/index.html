@@ -21,8 +21,22 @@
 
   <main>
     <section id="map-wrap">
+      <div id="views" role="tablist">
+        <button id="view-map" class="active" role="tab">Map</button>
+        <button id="view-mesh" role="tab">Mesh graph</button>
+      </div>
       <div id="map"></div>
       <p id="map-offline" hidden>Map tiles need internet. The list on the right is live.</p>
+      <div id="mesh" hidden>
+        <svg id="graph" aria-label="Who hears whom over Bluetooth"></svg>
+        <div id="legend">
+          <span><i class="dot victim"></i>victim (status colour)</span>
+          <span><i class="dot relay"></i>relay</span>
+          <span><i class="dot rescuer"></i>rescuer</span>
+          <span>line = phones hear each other · label = best RSSI · dashed = older than 10 min</span>
+        </div>
+        <p id="mesh-empty">No mesh links yet. A rescuer phone sends them with <b>Sync</b>.</p>
+      </div>
     </section>
     <aside>
       <h2>Victims by priority</h2>

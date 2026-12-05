@@ -1,5 +1,6 @@
 package app.rubblemesh.node
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
@@ -7,12 +8,15 @@ import app.rubblemesh.AppGraph
 import app.rubblemesh.protocol.Command
 import app.rubblemesh.protocol.Mode
 import app.rubblemesh.protocol.NodeId
+import app.rubblemesh.ui.MainActivity
 import kotlinx.coroutines.launch
 
 /**
  * User actions that change the node's mode. Each one updates [ModeController] and then starts or stops
  * [NodeService] to match, so the service always runs exactly when the mode is not IDLE (SPEC §2).
- * Call from an Activity in the foreground: Android 12+ forbids starting the service from the background.
+ * Call from an Activity in the foreground: Android 12+ forbids starting the service from the background, unless the
+ * owner turned battery optimisation off (the readiness check asks for that). The background entry points
+ * ([startAutoRelay], [triggerSosInBackground]) fall back to a tap-to-continue notification when Android refuses.
  */
 class NodeActions(private val app: Context, private val graph: AppGraph) {
 
@@ -20,6 +24,36 @@ class NodeActions(private val app: Context, private val graph: AppGraph) {
     fun triggerSos(context: Context) {
         if (!graph.modeController.onSos()) return
         syncService(context)
+        capturePosition()
+    }
+
+    /**
+     * Guard mode's SOS when nobody answered the countdown (SPEC §15.4 S2). The SOS session starts even if Android
+     * refuses the service: the notification then asks for one tap, and MainActivity resumes the service.
+     */
+    fun triggerSosInBackground(context: Context) {
+        if (!graph.modeController.onSos()) return
+        if (!syncService(context)) {
+            Alerts.show(context, Alerts.TAP_TO_SOS_ID, "SOS is ready", "Tap to start broadcasting it", openApp(context, null))
+        }
+        capturePosition()
+    }
+
+    /**
+     * S1 auto-relay (SPEC §15.4): called when an SOS beacon is heard while IDLE. If Android refuses to start the
+     * service from the background, the phone stays IDLE and the owner gets a tap-to-relay notification.
+     */
+    fun startAutoRelay(context: Context) {
+        if (!graph.modeController.onRelay(auto = true)) return
+        if (syncService(context)) return
+        graph.modeController.onRescued()
+        Alerts.show(
+            context, Alerts.TAP_TO_RELAY_ID, "Someone nearby needs help", "Tap to relay their SOS to rescuers",
+            openApp(context, MainActivity.ACTION_START_RELAY),
+        )
+    }
+
+    private fun capturePosition() {
         val session = graph.ownState.state.value.createdAt
         graph.scope.launch {
             graph.positionCapture.capture(graph.profiles.profile.value)?.let {
@@ -55,16 +89,32 @@ class NodeActions(private val app: Context, private val graph: AppGraph) {
         EventLog.add("issued ${kind.name} for ${target.shortId}")
     }
 
-    /** Re-starts the service after process death or reboot if the persisted mode needs it. */
-    fun resumeIfNeeded(context: Context) = syncService(context)
+    /** Re-starts the services after process death or reboot if the persisted mode or Guard setting needs them. */
+    fun resumeIfNeeded(context: Context) {
+        syncService(context)
+        if (graph.settings.guard.value && graph.guardStatus.value.running.not()) GuardService.start(context)
+    }
 
-    private fun syncService(context: Context) {
+    /** Guard mode on/off from Settings (SPEC §15.4 S2). */
+    fun setGuard(context: Context, on: Boolean) {
+        graph.settings.setGuard(on)
+        if (on) GuardService.start(context) else GuardService.stop(context)
+    }
+
+    /** @return false when Android refused to start the service. */
+    private fun syncService(context: Context): Boolean {
         val intent = Intent(app, NodeService::class.java)
         if (graph.modeController.mode == Mode.IDLE) {
             app.stopService(intent)
-        } else {
-            runCatching { ContextCompat.startForegroundService(context, intent) }
-                .onFailure { EventLog.add("✗ cannot start service: ${it.message}") }
+            return true
         }
+        return runCatching { ContextCompat.startForegroundService(context, intent) }
+            .onFailure { EventLog.add("✗ cannot start service: ${it.message}") }
+            .isSuccess
+    }
+
+    private fun openApp(context: Context, action: String?): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return PendingIntent.getActivity(context, action.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 }

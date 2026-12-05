@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class Role { CIVILIAN, RESCUER }
 
-/** User settings: role, HQ connection and the demo allow-list (SPEC §12, §16). */
+/** User settings: role, HQ connection, the demo allow-list, auto-relay and Guard mode (SPEC §12, §15.4, §16). */
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -28,6 +28,19 @@ class AppSettings(context: Context) {
     /** What the mesh obeys: empty (everyone) unless the demo topology is on. */
     val linkAllowList: StateFlow<Set<NodeId>> = _linkAllowList.asStateFlow()
 
+    private val _autoRelay = MutableStateFlow(prefs.getBoolean(KEY_AUTO_RELAY, true))
+    /** S1: while IDLE, switch to RELAY by itself when an SOS beacon is heard nearby (SPEC §15.4). On by default. */
+    val autoRelay: StateFlow<Boolean> = _autoRelay.asStateFlow()
+
+    private val _guard = MutableStateFlow(prefs.getBoolean(KEY_GUARD, false))
+    /** S2 Guard mode: opt-in barometer history and shaking trigger (SPEC §15.4). */
+    val guard: StateFlow<Boolean> = _guard.asStateFlow()
+
+    /** Wall-clock ms until which auto-relay ignores SOS beacons, after the owner stopped relaying by hand. */
+    var autoRelaySnoozedUntilMs: Long
+        get() = prefs.getLong(KEY_AUTO_RELAY_SNOOZE, 0)
+        set(value) = prefs.edit { putLong(KEY_AUTO_RELAY_SNOOZE, value) }
+
     var hqUrl: String
         get() = prefs.getString(KEY_HQ_URL, DEFAULT_HQ_URL) ?: DEFAULT_HQ_URL
         set(value) = prefs.edit { putString(KEY_HQ_URL, normalizeUrl(value)) }
@@ -39,6 +52,16 @@ class AppSettings(context: Context) {
     fun setRole(role: Role?) {
         prefs.edit { if (role == null) remove(KEY_ROLE) else putString(KEY_ROLE, role.name) }
         _role.value = role
+    }
+
+    fun setAutoRelay(on: Boolean) {
+        prefs.edit { putBoolean(KEY_AUTO_RELAY, on) }
+        _autoRelay.value = on
+    }
+
+    fun setGuard(on: Boolean) {
+        prefs.edit { putBoolean(KEY_GUARD, on) }
+        _guard.value = on
     }
 
     fun setAllowed(node: NodeId, allowed: Boolean) {
@@ -78,6 +101,9 @@ class AppSettings(context: Context) {
         const val KEY_HQ_API_KEY = "hq_api_key"
         const val KEY_ALLOW_LIST = "allow_list"
         const val KEY_DEMO_TOPOLOGY = "demo_topology"
+        const val KEY_AUTO_RELAY = "auto_relay"
+        const val KEY_AUTO_RELAY_SNOOZE = "auto_relay_snooze"
+        const val KEY_GUARD = "guard"
         const val DEFAULT_HQ_URL = ""
         const val DEFAULT_API_KEY = "rubblemesh-demo"
     }

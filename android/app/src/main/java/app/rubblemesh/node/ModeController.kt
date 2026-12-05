@@ -22,7 +22,7 @@ interface SirenControl {
  *
  * ```
  * IDLE ──SOS──▶ SOS ──all held SOS records downloaded──▶ BEACON_ONLY
- * IDLE ──"I'm safe, help relay"──▶ RELAY
+ * IDLE ──"I'm safe, help relay" / SOS heard nearby (auto-relay)──▶ RELAY
  * SOS ──cancel within 5 s──▶ IDLE
  * any civilian mode ──"I'm rescued"──▶ IDLE
  * IDLE ◀──▶ RESCUER (rescuer on/off duty)
@@ -42,23 +42,43 @@ class ModeController(
     /** Commands already handled; seeded with what the store held at start, so a restart never re-rings. */
     private val executed = HashSet<CommandId>().apply { store.commands.value.forEach { add(it.command.id) } }
 
+    /** Last height change measured by Guard mode: (unix s of the shaking, dh in decimetres). */
+    private var lastHeight: Pair<Long, Int>? = null
+
     /** @return false when already in an SOS session. */
     fun onSos(): Boolean {
         if (mode == Mode.SOS || mode == Mode.BEACON_ONLY) return false
-        own.update { OwnState(Mode.SOS, createdAt = nowSeconds(), position = null) }
+        val now = nowSeconds()
+        val dh = lastHeight?.takeIf { (eventAt, _) -> belongsToSession(eventAt, now) }?.second ?: 0
+        own.update { OwnState(Mode.SOS, createdAt = now, position = null, dhDm = dh) }
         log("SOS triggered")
         return true
     }
+
+    /**
+     * Guard mode measured how far the phone moved vertically during the shaking at [eventAt] (SPEC §5.4). It is
+     * attached to an SOS session that starts within 5 minutes after the shaking (or is already running then).
+     */
+    fun onHeightChange(dhDm: Int, eventAt: Long) {
+        lastHeight = eventAt to dhDm
+        own.update { s -> if (s.createdAt != 0L && belongsToSession(eventAt, s.createdAt)) s.copy(dhDm = dhDm) else s }
+        log("height change ${"%.1f".format(dhDm / 10.0)} m")
+    }
+
+    private fun belongsToSession(eventAt: Long, createdAt: Long) =
+        createdAt - eventAt in -HEIGHT_EARLY_S..HEIGHT_WINDOW_S
 
     /** Position arrives a few seconds after the trigger (SPEC §5.3); it belongs to the current session only. */
     fun onPositionCaptured(position: CapturedPosition, sessionCreatedAt: Long) {
         own.update { s -> if (s.createdAt == sessionCreatedAt && s.createdAt != 0L) s.copy(position = position) else s }
     }
 
-    fun onRelay() {
-        if (mode != Mode.IDLE) return
-        own.update { OwnState(Mode.RELAY) }
-        log("relay on")
+    /** @param auto true when woken by an SOS beacon nearby rather than by the owner (SPEC §15.4 S1). */
+    fun onRelay(auto: Boolean = false): Boolean {
+        if (mode != Mode.IDLE) return false
+        own.update { OwnState(Mode.RELAY, autoRelay = auto) }
+        log(if (auto) "relay on (auto: SOS heard nearby)" else "relay on")
+        return true
     }
 
     /** Cancel during the 5-s countdown. */
@@ -110,5 +130,11 @@ class ModeController(
             own.update { if (it.mode == Mode.SOS) it.copy(mode = Mode.BEACON_ONLY) else it }
             log("all held SOS records downloaded → BEACON_ONLY")
         }
+    }
+
+    private companion object {
+        /** An SOS up to 5 min after the shaking belongs to it; a manual SOS pressed during the shaking too. */
+        const val HEIGHT_WINDOW_S = 300L
+        const val HEIGHT_EARLY_S = 30L
     }
 }

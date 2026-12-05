@@ -34,6 +34,8 @@ Conventions used everywhere below:
 | D13 | Nearby links stay open after the initial sync; new items are pushed over them. A quiet link (30 s) is rotated out only when all 3 slots are taken and a waiting peer's BLE `dataHash` differs from ours | Field-tested in `spike-mesh`: reconnecting costs seconds per hop, open links make `RING` and `DOWNLOADED` near-instant across hops |
 | D14 | `BEACON_ONLY` turns the mesh back on for 60 s after each rescuer beacon sighting (same window as the 100 ms boost) | Otherwise a victim that has switched to `BEACON_ONLY` can never receive `RING` (demo step 5) |
 | D15 | The Android gossip store is one binary snapshot file instead of Room | ≤ 500 signed records and ≤ 1000 commands, no plaintext profiles; avoids KSP/Room build risk. Items are re-validated on load |
+| D16 | **Protocol v2** (2026-12-05): records carry up to 8 BLE neighbours; beacon flag bit 2 = auto-relay | The HQ neighbour graph needs node-to-node RSSI, and that reaches HQ only inside a signed, gossiped record. v1 and v2 phones ignore each other |
+| D17 | Guard mode runs in its own `specialUse` foreground service, not in `NodeService` | It must run in `IDLE`, where `NodeService` is stopped by design |
 
 ---
 
@@ -62,7 +64,7 @@ rescuer key bundle has been imported (§3).
 
 | Mode | Beacon | Beacon interval | Mesh gossip | BLE scan |
 |---|---|---|---|---|
-| `IDLE` (0) | off | — | off | off (stretch: PendingIntent scan, §15.4) |
+| `IDLE` (0) | off | — | off | off; civilians with auto-relay on: OS-held PendingIntent scan for SOS beacons (§15.4) |
 | `SOS` (1) | on | 1 s | on | `LOW_POWER`, continuous, filtered |
 | `RELAY` (2) | on | 1 s | on | `LOW_POWER`, continuous, filtered |
 | `BEACON_ONLY` (3) | on | 1 s; **100 ms** for 60 s after the last rescuer sighting | off; **on** for 60 s after the last rescuer sighting (D14) | `LOW_POWER`, continuous, filtered |
@@ -73,6 +75,8 @@ Transitions (owned by `ModeController`):
 ```
 IDLE ──SOS button / tile──▶ SOS ──all held SOS records downloaded (§8.3)──▶ BEACON_ONLY
 IDLE ──"I'm safe, help relay"──▶ RELAY
+IDLE ──SOS beacon heard (auto-relay, §15.4)──▶ RELAY (autoRelay = true)
+IDLE ──Guard countdown not answered (§15.4)──▶ SOS
 SOS  ──cancel within 5 s──▶ IDLE
 any civilian mode ──"I'm rescued" (hold 2 s)──▶ IDLE
 ```
@@ -135,12 +139,12 @@ user to delete the source file. Without a bundle, the rescuer screens are not re
 - **Fallback (decide at the 16:00 checkpoint):** if a demo phone rejects 27 bytes, drop `flags`, shorten
   `magic` to 1 byte and `dataHash` to 3 bytes → 24 bytes.
 
-### 4.2 Payload v1 (27 bytes)
+### 4.2 Payload v2 (27 bytes)
 
 | Offset | Size | Field | Type | Notes |
 |---|---|---|---|---|
 | 0 | 2 | magic | bytes | `0x52 0x4D` ("RM") |
-| 2 | 1 | version | u8 | `1` |
+| 2 | 1 | version | u8 | `2` (= `Protocol.VERSION`) |
 | 3 | 6 | nodeId | bytes | §3 |
 | 9 | 1 | mode | u8 | §2 numeric values |
 | 10 | 1 | battery | u8 | percent, 0–100 |
@@ -152,14 +156,14 @@ user to delete the source file. Without a bundle, the rescuer screens are not re
 | 19 | 1 | accuracy | u8 | metres, capped at 255; `0` = position from home address |
 | 20 | 2 | minutesSinceTrigger | u16 | saturates at `0xFFFF`; `0` when not triggered |
 | 22 | 4 | dataHash | bytes | §9.4 |
-| 26 | 1 | flags | u8 | bit 0 `positionValid`, bit 1 `hasProfile`; other bits 0 |
+| 26 | 1 | flags | u8 | bit 0 `positionValid`, bit 1 `hasProfile`, bit 2 `autoRelay` (relay that woke itself on an SOS, §15.4); other bits 0 |
 
 When to update the payload: when `minutesSinceTrigger` ticks (once a minute), when the battery crosses a whole percent,
 when the mode changes, or when `dataHash` changes (debounced 5 s). Do not update it every second.
 
 ### 4.3 Scanning
 
-- One `ScanFilter`: `setManufacturerData(0xFFFF, [0x52,0x4D,0x01], [0xFF,0xFF,0xFF])`.
+- One `ScanFilter`: `setManufacturerData(0xFFFF, [0x52,0x4D,0x02], [0xFF,0xFF,0xFF])`.
   The finder adds the target `nodeId` to the filter (bytes 3–8).
 - The scan runs continuously. **Never** time it with your own timers: the controller does the duty cycle
   in `LOW_POWER` (~0.5 s of every 5 s). Android silently blocks an app that starts a scan more than 5 times in 30 s,
@@ -214,6 +218,11 @@ dh_dm = round(83 × (median(p[t−120 s .. t−10 s]) − median(p[t+50 s .. t+6
 Skip ±10 s around the event: slamming doors and pressure waves produce outliers.
 Never compare absolute pressure between phones.
 
+Implementation (`location/Barometer.kt`): the event time `t` is the moment Guard's shaking trigger fired. `dh` is
+computed 72 s after it (60 s window + one 10-s batching interval + margin); each window needs ≥ 3 samples, otherwise
+`dh` stays `0`. It is attached to an SOS session that starts up to 5 min after the shaking (or 30 s before it, for an
+SOS pressed during the shaking), and the record is re-signed with it.
+
 ---
 
 ## 6. Profile
@@ -247,11 +256,11 @@ Never compare absolute pressure between phones.
 
 ---
 
-## 7. NodeRecord v1
+## 7. NodeRecord v2
 
 | Offset | Size | Field | Type | Notes |
 |---|---|---|---|---|
-| 0 | 1 | format | u8 | `1` |
+| 0 | 1 | format | u8 | `2` |
 | 1 | 6 | nodeId | bytes | must equal `SHA-256(pubKey)[0..6)` |
 | 7 | 8 | version | i64 | unix ms of the owner's last change |
 | 15 | 8 | createdAt | i64 | unix s of SOS trigger; `0` = never triggered (relay) |
@@ -259,13 +268,16 @@ Never compare absolute pressure between phones.
 | 50 | 32 | pubKey | bytes | node Ed25519 public key |
 | 82 | 2 | ctLen | u16 | `0` = no profile (relay); max 1024 |
 | 84 | ctLen | ciphertext | bytes | §6.2 |
-| 84+ctLen | 64 | signature | bytes | Ed25519 by the node key over bytes `[0, 84+ctLen)` |
+| 84+ctLen | 1 | nNeighbours | u8 | 0–8 |
+| 85+ctLen | 7·n | neighbours | n × (`nodeId[6]`, `rssi i8`) | BLE nodes heard in the last 60 s, strongest first (RSSI in dBm) |
+| 85+ctLen+7n | 64 | signature | bytes | Ed25519 by the node key over everything before it |
 
 - The owner bumps `version` only for meaningful changes: mode change, position capture, profile save,
-  or battery crossing a 10 % boundary. Zeroing `dataHash`/minutes in the snapshot prevents an endless
+  battery crossing a 10 % boundary, `dh` measured, or a change in **which** neighbours it hears (debounced 10 s;
+  RSSI changes alone never re-sign). Zeroing `dataHash`/minutes in the snapshot prevents an endless
   version → hash → beacon → version loop.
 - **Validation** (every receiver, before storing): format known, `nodeId` matches `pubKey`, signature valid,
-  `ctLen ≤ 1024`. Drop invalid records silently (count them in the debug screen).
+  `ctLen ≤ 1024`, `nNeighbours ≤ 8`. Drop invalid records silently (count them in the debug screen).
 - **Merge:** per `nodeId`, keep the higher `version`; if equal, keep the existing one.
 - **Local metadata (not on the wire):** `receivedAt`, `receivedFrom` (peer nodeId) — used for "via B" in the demo.
 - **Limits:** at most 500 records. When full, evict the oldest `receivedAt` among `createdAt = 0` records first.
@@ -401,6 +413,23 @@ dataHash = SHA-256(input)[0..4)
   advertising channels, which is why the median is mandatory.
 - Buttons: `RING`, `RING_STOP` (§8), each at least 56 dp tall.
 
+### 10.1 Body-shadow direction (stretch)
+
+Hot/cold says *warmer or colder*, not *which way*. The rescuer's body supplies the direction: 2.4 GHz barely passes
+through a human body, so with the phone held upright against the chest the target's RSSI is highest while the
+rescuer **faces** it and lowest with the back to it (typically 5–15 dB apart).
+
+1. "Direction: turn 360°" starts a sweep. `TYPE_ROTATION_VECTOR` runs only while the finder is open.
+2. Heading = where the back of the phone points: `atan2(−R[2], −R[5])` from the rotation matrix
+   (fallback for a phone lying flat: its top edge, `atan2(R[1], R[4])`).
+3. Each sighting is binned by heading into 12 sectors of 30°. The sweep ends when 10 sectors have ≥ 2 samples.
+4. Per sector: median RSSI (channel jumps), then 1-2-1 circular smoothing. The best sector, refined by parabolic
+   interpolation with its neighbours, is the bearing. Contrast = best − worst smoothed sector:
+   ≥ 6 dB "clear", ≥ 3 dB "weak", otherwise "no clear direction".
+5. The screen then shows an arrow rotated by `bearing − currentHeading` ("Turn right 40°", "Straight ahead").
+
+Code: `ble/DirectionSweep.kt` (pure, unit-tested), UI in `ui/finder`.
+
 ---
 
 ## 11. Priority score (in `/protocol`, `Priority`)
@@ -460,7 +489,21 @@ Spring Boot 3, Java 21, H2 file DB at `backend/data/hq` (git-ignored). Every end
 }
 ```
 
-`lat/lon/accuracyM/floor/lastRssi` may be `null`. Response: `{ "accepted": <n> }`.
+`lat/lon/accuracyM/floor/lastRssi` may be `null`.
+
+Optional `links` (RSSI neighbour graph, §14), next to `victims`:
+
+```json
+"links": [
+  { "from": "0f1e2d3c4b5a", "to": "a1b2c3d4e5f6", "rssi": -71, "observedAt": 1764939512, "fromMode": "RELAY" }
+]
+```
+
+One entry per directed pair: every neighbour in every record the rescuer holds (`observedAt` = record version in s,
+`fromMode` = the record's mode), plus what the rescuer phone itself heard in the last 2 min (`from` = rescuerId,
+`fromMode = RESCUER`). Node ids and RSSI only.
+
+Response: `{ "accepted": <victims>, "acceptedLinks": <links> }`.
 
 Upsert by `nodeId`:
 
@@ -468,6 +511,8 @@ Upsert by `nodeId`:
 - `observedAt` and `lastRssi` are replaced when `observedAt` is newer.
 - `battery` and `mode` follow whichever of the two is newer (they come from the live beacon as well as the record).
 - A new victim starts as `DETECTED`. Sync never changes the status.
+- Links: upsert by `(from, to)`; replaced only when `observedAt` is newer. Malformed ids and self-loops are dropped,
+  RSSI is clamped to −128…127, unknown modes become `RELAY`.
 
 Uploads may arrive out of order and repeat. Both must be harmless.
 
@@ -484,7 +529,11 @@ Body `{ "status": "TEAM_ASSIGNED" }`. Only forward transitions are allowed
 ### 13.4 `GET /api/stream`
 
 Server-Sent Events. Event `victim` with the same object as in `GET /api/victims`, sent after every upsert or status
-change. A comment heartbeat goes out every 15 s.
+change. Event `link` with one link object (§13.5) after every link upsert. A comment heartbeat goes out every 15 s.
+
+### 13.5 `GET /api/links`
+
+Array of every stored directed link `{ from, to, rssi, observedAt, fromMode }`. The dashboard decides what is stale.
 
 ---
 
@@ -494,7 +543,12 @@ change. A comment heartbeat goes out every 15 s.
 
 - **Map:** marker colour = status, marker size = priority. Popup: short id, tags, floor, `dh`, minutes since trigger.
 - **Side list:** sorted by priority, with status buttons (`Assign team`, `Extracted`).
-- **Live updates:** over SSE, with a fallback to polling `GET /api/victims` every 5 s if SSE drops.
+- **Mesh graph** (tab next to the map): who hears whom over BLE. Nodes: victims (status colour), relays (grey),
+  rescuers (blue squares). Both directions of a pair merge into one edge labelled with the best RSSI; a stronger
+  signal pulls the nodes closer in a force layout; edges older than 10 min are dashed. Plain SVG, no library.
+  It needs no GPS, so it works indoors where the map has no points.
+- **Live updates:** over SSE, with a fallback to polling `GET /api/victims` and `GET /api/links` every 5 s if SSE
+  drops.
 - **Map tiles:** OSM tiles need internet. Keep a static screenshot of the map as a fallback slide.
 
 ---
@@ -506,7 +560,8 @@ change. A comment heartbeat goes out every 15 s.
 - `NodeService` is a foreground service with `foregroundServiceType="connectedDevice"`. It runs in every mode except
   `IDLE`, and its notification includes a "Cancel SOS / I'm rescued" action.
 - Permissions: `BLUETOOTH_SCAN`, `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT` (API 31+), `NEARBY_WIFI_DEVICES` (API 33+),
-  `ACCESS_FINE_LOCATION`, `POST_NOTIFICATIONS` (API 33+), `FOREGROUND_SERVICE_CONNECTED_DEVICE` (API 34+).
+  `ACCESS_FINE_LOCATION`, `POST_NOTIFICATIONS` (API 33+), `FOREGROUND_SERVICE_CONNECTED_DEVICE` (API 34+);
+  for §15.4: `FOREGROUND_SERVICE_SPECIAL_USE` (API 34+) and `RECEIVE_BOOT_COMPLETED`.
 - **Readiness screen** (shown after the profile is saved and reachable from Settings): one large green or red row each
   for Bluetooth on, Location on (on some Android versions Nearby discovery silently fails without it),
   permissions granted, battery optimisation disabled, keys present.
@@ -528,12 +583,25 @@ Disturb is not bypassed in the MVP.
 
 ### 15.4 Stretch: auto-wake and Guard mode
 
-- **S1 Auto-relay:** in `IDLE`, register `startScan(filters, settings, PendingIntent)` with the SOS filter (mode byte
-  = 1). The OS wakes the app on a match, and the app switches to `RELAY`. Verify on the demo phones that starting the
-  foreground service from that broadcast is allowed on Android 12+. Rescuers see an auto-woken relay as
-  "phone present, no SOS": the owner may be unconscious.
-- **S2 Guard mode** (opt-in, persistent notification): keeps a 5-minute barometer ring buffer at 1 Hz and enables the
-  accelerometer trigger. This is the only way to get a meaningful `dh` (§5.4).
+- **S1 Auto-relay** (`node/AutoRelay.kt`; Settings switch, **on** by default for civilians): while `IDLE`, one
+  `startScan(filters, LOW_POWER, PendingIntent)` with a masked filter `magic ‖ version ‖ ignored nodeId ‖ mode = 1`
+  (`Beacon.modeFilterPrefix(SOS)`, `Beacon.modeFilterMask()`). The OS holds the scan even after process death; on a
+  match it wakes `AutoRelayReceiver`, which switches the phone to `RELAY` with `autoRelay = true` (beacon flag bit 2).
+  The scan is re-registered at process start and after `BOOT_COMPLETED`, and removed when leaving `IDLE`.
+  - After the owner leaves `RELAY`/`SOS` by hand, SOS beacons are ignored for 30 min, or an SOS phone next to them
+    would switch them straight back on.
+  - Android 12+ allows starting a foreground service from the background when battery optimisation is off (the
+    readiness check asks for it). If Android still refuses, the phone stays `IDLE` and shows "Someone nearby needs
+    help — tap to relay".
+  - Rescuers see an auto-woken relay as "phone present, no SOS — owner may be unconscious".
+- **S2 Guard mode** (`node/GuardService.kt`; opt-in Settings switch; `specialUse` foreground service with a
+  persistent notification and a "Turn off" action):
+  - Barometer at 1 Hz into a 5-min ring buffer → `dh` (§5.4). Without a barometer, only the shaking trigger runs.
+  - Accelerometer at 25 Hz → `ShakeDetector`: over 3 s, RMS of `| |a| − g |` ≥ 3 m/s² **and** ≥ 60 % of samples
+    ≥ 2 m/s². Walking (short step peaks) does not pass both; then a 2-min cooldown.
+  - Shaking while `IDLE` starts a 60-s countdown (high-priority notification and full-screen panel with
+    "I'm OK" / "SOS now"). No answer → SOS by itself: the owner may be trapped or unconscious.
+  - Sensors use their wake-up variants with batching (3 s / 10 s), so no wake lock and no polling.
 
 ---
 
@@ -560,11 +628,11 @@ Disturb is not bypassed in the MVP.
 /android/app/.../app/rubblemesh
   crypto/                      LocalKeys (AndroidKeysetManager), NodeSigner, ProfileCrypto, RescuerKeys, CommandSigner
   data/                        NodeStore (+ file snapshot, D15), own state, profile, settings
-  ble/                         BeaconAdvertiser, BeaconScanner, RssiFilter
+  ble/                         BeaconAdvertiser, BeaconScanner, RssiFilter, DirectionSweep (§10.1)
   mesh/                        NearbyTransport, PeerPolicy, GossipSession, DemoTopology
-  node/                        NodeService, ModeController, Siren
-  location/                    PositionCapture (and Barometer for stretch S2)
-  sync/                        HqClient
+  node/                        NodeService, ModeController, Siren, AutoRelay (S1), GuardService + ShakeDetector (S2)
+  location/                    PositionCapture, Barometer (PressureHistory, HeightChange; stretch S2)
+  sync/                        HqClient, MeshLinks
   ui/                          setup, civilian, rescuer, finder, settings, debug
 /backend                       Spring Boot; consumes /protocol; `generateKeys` task
 /keys/public                   committed public keys
@@ -601,7 +669,12 @@ Must-have test cases:
 - duplicate endpoint for the same `nodeId` does not create a second session;
 - `BEACON_ONLY` is not entered while a relayed SOS record is still not downloaded;
 - sync with an older `recordVersion` does not overwrite;
-- `PATCH` backwards returns `409`.
+- `PATCH` backwards returns `409`;
+- record neighbours round-trip, are covered by the signature, and more than 8 are rejected;
+- body-shadow sweep finds the bearing within one sector; a flat signal gives "no clear direction";
+- `dh` of a 3-m fall is −30 dm and ignores the pressure spike at the event;
+- shaking fires once, walking and a still phone never fire;
+- an older link observation does not overwrite a newer one.
 
 ---
 
@@ -611,7 +684,10 @@ Must-have test cases:
 - Bluetooth through concrete and rebar reaches a few metres to ~20 m. The system narrows the search area; the exact
   spot comes from the siren, dogs or acoustic devices.
 - The app must be installed, and the profile filled in, before the disaster.
-- The BLE beacon is unauthenticated and can be spoofed. Records and commands cannot be forged.
+- The BLE beacon is unauthenticated and can be spoofed. Records and commands cannot be forged. A spoofed SOS beacon
+  can wake auto-relays nearby; that costs battery, nothing else.
+- Body-shadow direction relies on the compass; steel and rebar distort it. It is a hint, used together with hot/cold.
+- Guard's shaking trigger can fire on a hard fall or a bumpy ride; the 60-s countdown exists for that.
 - A single shared rescuer key: a lost rescuer phone exposes all profiles. Production would use per-team keys
   and rotation.
 - Cell-based locators (drone-mounted "base stations") find any phone without an app, and 700–900 MHz penetrates

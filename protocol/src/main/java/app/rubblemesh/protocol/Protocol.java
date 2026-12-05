@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets;
 
 /** Protocol-wide constants (SPEC §4, §7, §8, §9). Bump {@link #VERSION} on any wire-format change. */
 public final class Protocol {
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
 
     /** "RM": first two bytes of the beacon payload and of the Nearby endpointInfo. */
     public static final byte MAGIC_0 = 0x52;

@@ -31,7 +31,8 @@ sealed interface SyncStatus {
 }
 
 /**
- * Uploads derived victim fields to HQ (SPEC §13.1): score, tags, position, status. Never the profile.
+ * Uploads derived victim fields to HQ (SPEC §13.1): score, tags, position, status, plus the RSSI neighbour graph.
+ * Never the profile.
  * Runs on demand (Sync button), whenever a network becomes available, and while on duty whenever the mesh brings
  * news (at most once per [MIN_INTERVAL_MS]). Event-driven: nothing runs while nothing changes.
  */
@@ -41,6 +42,8 @@ class HqSync(
     private val hqUrl: () -> String,
     private val apiKey: () -> String,
     private val victims: () -> List<VictimItem>,
+    /** RSSI neighbour graph for the dashboard (SPEC §14). */
+    private val links: () -> List<MeshLink>,
     private val scope: CoroutineScope,
 ) {
     private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
@@ -59,7 +62,7 @@ class HqSync(
         scope.launch {
             val items = victims().filter { it.isSos }
             _status.value = try {
-                SyncStatus.Done(post(buildBody(items)), System.currentTimeMillis())
+                SyncStatus.Done(post(buildBody(items, links())), System.currentTimeMillis())
             } catch (e: Exception) { // IO, bad URL, bad JSON: all mean "not synced", shown to the rescuer
                 SyncStatus.Failed(e.message ?: e.javaClass.simpleName)
             }
@@ -98,7 +101,7 @@ class HqSync(
         callback = null
     }
 
-    private fun buildBody(items: List<VictimItem>): String {
+    private fun buildBody(items: List<VictimItem>, meshLinks: List<MeshLink>): String {
         val victims = JSONArray()
         items.forEach { v ->
             victims.put(
@@ -119,10 +122,22 @@ class HqSync(
                     .put("lastRssi", v.lastRssi ?: JSONObject.NULL),
             )
         }
+        val links = JSONArray()
+        meshLinks.forEach { l ->
+            links.put(
+                JSONObject()
+                    .put("from", l.from.hex)
+                    .put("to", l.to.hex)
+                    .put("rssi", l.rssi)
+                    .put("observedAt", l.observedAt)
+                    .put("fromMode", l.fromMode.name),
+            )
+        }
         return JSONObject()
             .put("rescuerId", rescuerId.hex)
             .put("sentAt", System.currentTimeMillis() / 1000)
             .put("victims", victims)
+            .put("links", links)
             .toString()
     }
 

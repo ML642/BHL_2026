@@ -1,6 +1,7 @@
 package app.rubblemesh.node
 
 import app.rubblemesh.ble.AdvInterval
+import app.rubblemesh.ble.BeaconSighting
 import app.rubblemesh.ble.ScanProfile
 import app.rubblemesh.crypto.Ed25519Signer
 import app.rubblemesh.crypto.Ed25519Verifier
@@ -10,6 +11,7 @@ import app.rubblemesh.data.NodeStore
 import app.rubblemesh.mesh.FakeSiren
 import app.rubblemesh.protocol.Beacon
 import app.rubblemesh.protocol.Mode
+import app.rubblemesh.protocol.Neighbour
 import app.rubblemesh.protocol.NodeId
 import app.rubblemesh.protocol.ProfileV1
 import org.junit.Assert.assertEquals
@@ -100,6 +102,62 @@ class NodeRulesTest {
         assertEquals(Beacon.FLOOR_UNKNOWN, BeaconFactory.floorFor(CapturedPosition(52.2400, 21.0122, 12, false), profile))
         assertEquals(Beacon.FLOOR_UNKNOWN, BeaconFactory.floorFor(null, profile))
         assertEquals(Beacon.FLOOR_UNKNOWN, BeaconFactory.floorFor(CapturedPosition(0.0, 0.0, 0, true), ProfileV1.builder().build()))
+    }
+
+    @Test
+    fun autoRelayIsFlaggedInTheBeaconAndClearedOnSos() {
+        assertTrue(controller.onRelay(auto = true))
+        assertTrue(own.state.value.autoRelay)
+        OwnRecordPublisher(signer, store).publish(own.state.value, null, null, 80, now)
+        assertTrue(store.record(signer.nodeId)!!.record.beacon.isAutoRelay)
+
+        controller.onSos()
+        assertFalse(own.state.value.autoRelay)
+        val beacon = BeaconFactory.build(signer.nodeId, own.state.value, null, 80, ByteArray(4), now, false)
+        assertFalse(beacon.isAutoRelay)
+    }
+
+    @Test
+    fun heightChangeJoinsAnSosStartedSoonAfterTheShaking() {
+        controller.onHeightChange(-30, eventAt = now - 60)
+        controller.onSos()
+        assertEquals(-30, own.state.value.dhDm)
+        assertEquals(-30, BeaconFactory.build(signer.nodeId, own.state.value, null, 80, ByteArray(4), now, false).dh)
+    }
+
+    @Test
+    fun heightChangeArrivingDuringTheSessionIsAttached() {
+        controller.onSos()
+        controller.onHeightChange(-45, eventAt = now - 60)
+        assertEquals(-45, own.state.value.dhDm)
+    }
+
+    @Test
+    fun oldShakingDoesNotLabelALaterSos() {
+        controller.onHeightChange(-30, eventAt = now - 3600)
+        controller.onSos()
+        assertEquals(0, own.state.value.dhDm)
+    }
+
+    @Test
+    fun neighboursAreRecentStrongestFirstAndCapped() {
+        val now = 100_000L
+        val sightings = (1..10).associate { i ->
+            val id = NodeId.fromHex("%012x".format(i))
+            id to BeaconSighting(Beacon.builder(id, Mode.RELAY).build(), -50 - i, if (i == 1) now - 70_000 else now - 1_000, 0)
+        }
+        val picked = NeighbourSelector.select(sightings, now)
+        assertEquals(Neighbour.MAX_COUNT, picked.size)
+        assertEquals("stale node 1 dropped, node 2 is the strongest", NodeId.fromHex("%012x".format(2)), picked.first().nodeId)
+        assertEquals(picked.sortedByDescending { it.rssi }, picked)
+    }
+
+    @Test
+    fun publishedRecordCarriesNeighbours() {
+        controller.onRelay()
+        val heard = listOf(Neighbour(NodeId.fromHex("0102030405a6"), -61))
+        OwnRecordPublisher(signer, store).publish(own.state.value, null, null, 80, now, heard)
+        assertEquals(heard, store.record(signer.nodeId)!!.record.neighbours)
     }
 
     @Test

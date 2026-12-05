@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class RecordAndCommandTest {
@@ -40,13 +43,42 @@ class RecordAndCommandTest {
     void recordRoundTripsAndValidates() {
         NodeRecord record = signedRecord(new byte[] {1, 2, 3});
         byte[] bytes = record.encode();
-        assertEquals(NodeRecord.HEADER_SIZE + 3 + 64, bytes.length);
+        assertEquals(NodeRecord.HEADER_SIZE + 3 + 1 + 64, bytes.length);
 
         NodeRecord back = NodeRecord.decode(bytes);
         assertTrue(back.isValid(nodeKey));
         assertArrayEquals(bytes, back.encode());
         assertEquals(0, back.getBeacon().getMinutesSinceTrigger(), "snapshot must zero minutes");
         assertArrayEquals(new byte[4], back.getBeacon().getDataHash(), "snapshot must zero dataHash");
+    }
+
+    @Test
+    void neighboursRoundTripAndAreSigned() {
+        List<Neighbour> heard = List.of(new Neighbour(Fixtures.NODE_A, -61), new Neighbour(Fixtures.NODE_B, -200));
+        NodeRecord unsigned = NodeRecord.unsigned(1, 0, Fixtures.sampleBeacon(nodeId), nodeKey.rawPublicKey(),
+                new byte[0], heard);
+        byte[] bytes = unsigned.withSignature(nodeKey.sign(unsigned.signedBytes())).encode();
+        assertEquals(NodeRecord.HEADER_SIZE + 1 + 2 * Neighbour.SIZE + 64, bytes.length);
+
+        NodeRecord back = NodeRecord.decode(bytes);
+        assertTrue(back.isValid(nodeKey));
+        assertEquals(Fixtures.NODE_A, back.getNeighbours().get(0).getNodeId());
+        assertEquals(-61, back.getNeighbours().get(0).getRssi());
+        assertEquals(-128, back.getNeighbours().get(1).getRssi(), "RSSI is clamped to i8");
+
+        byte[] tampered = bytes.clone();
+        tampered[NodeRecord.HEADER_SIZE + 1 + NodeId.SIZE] ^= 0x01; // first neighbour's RSSI
+        assertFalse(NodeRecord.decode(tampered).isValid(nodeKey), "neighbours are covered by the signature");
+    }
+
+    @Test
+    void recordRejectsTooManyNeighbours() {
+        List<Neighbour> nine = new ArrayList<>(Collections.nCopies(Neighbour.MAX_COUNT + 1, new Neighbour(Fixtures.NODE_A, -70)));
+        assertThrows(IllegalArgumentException.class, () -> NodeRecord.unsigned(1, 0, Fixtures.sampleBeacon(nodeId),
+                nodeKey.rawPublicKey(), new byte[0], nine));
+        byte[] bytes = signedRecord(new byte[0]).encode();
+        bytes[NodeRecord.HEADER_SIZE] = (byte) (Neighbour.MAX_COUNT + 1);
+        assertThrows(MalformedException.class, () -> NodeRecord.decode(bytes));
     }
 
     @Test

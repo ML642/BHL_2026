@@ -1,5 +1,7 @@
 package app.rubblemesh.hq.api;
 
+import app.rubblemesh.hq.links.LinkService;
+import app.rubblemesh.hq.links.MeshLink;
 import app.rubblemesh.hq.stream.SseHub;
 import app.rubblemesh.hq.victims.Status;
 import app.rubblemesh.hq.victims.VictimReport;
@@ -24,17 +26,26 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RequestMapping("/api")
 public class VictimController {
     private final VictimService victims;
+    private final LinkService links;
     private final SseHub hub;
 
-    public VictimController(VictimService victims, SseHub hub) {
+    public VictimController(VictimService victims, LinkService links, SseHub hub) {
         this.victims = victims;
+        this.links = links;
         this.hub = hub;
     }
 
     @PostMapping("/sync")
     public Map<String, Integer> sync(@RequestBody VictimReport.SyncRequest request) {
         List<VictimReport> reports = request.victims() == null ? List.of() : request.victims();
-        return Map.of("accepted", victims.sync(reports));
+        int accepted = victims.sync(reports);
+        return Map.of("accepted", accepted, "acceptedLinks", links.sync(request.links()));
+    }
+
+    /** RSSI neighbour graph for the dashboard (SPEC §13.5). */
+    @GetMapping("/links")
+    public List<MeshLink> links() {
+        return links.list();
     }
 
     @GetMapping("/victims")

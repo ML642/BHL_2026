@@ -34,6 +34,30 @@ class BeaconTest {
     }
 
     @Test
+    void autoRelayFlagRoundTrips() {
+        Beacon auto = Beacon.builder(NODE_A, Mode.RELAY).autoRelay(true).build();
+        assertEquals(0x04, auto.encode()[26]);
+        assertTrue(Beacon.decode(auto.encode()).isAutoRelay());
+        assertTrue(auto.snapshot().isAutoRelay(), "snapshot keeps the flag");
+        assertFalse(Beacon.decode(Fixtures.sampleBeacon(NODE_A).encode()).isAutoRelay());
+    }
+
+    @Test
+    void modeFilterMatchesAnySosNodeAndNothingElse() {
+        byte[] prefix = Beacon.modeFilterPrefix(Mode.SOS);
+        byte[] mask = Beacon.modeFilterMask();
+        assertEquals(10, prefix.length);
+        assertTrue(matches(Fixtures.sampleBeacon(NODE_A).encode(), prefix, mask));
+        assertTrue(matches(Fixtures.sampleBeacon(Fixtures.NODE_B).encode(), prefix, mask));
+        assertFalse(matches(Beacon.builder(NODE_A, Mode.RELAY).build().encode(), prefix, mask));
+    }
+
+    private static boolean matches(byte[] payload, byte[] prefix, byte[] mask) {
+        for (int i = 0; i < prefix.length; i++) if ((payload[i] & mask[i]) != (prefix[i] & mask[i])) return false;
+        return true;
+    }
+
+    @Test
     void isLittleEndian() {
         byte[] bytes = Beacon.builder(NODE_A, Mode.RELAY).position(0x0102, 0, 0, false).build().encode();
         assertEquals(0x02, bytes[12]);
