@@ -84,13 +84,22 @@ class AppGraph(app: Application) {
         victims = {
             victimBoard.items(store.records.value, sightings.sightings.value, rescuerPosition.value, System.currentTimeMillis() / 1000)
         },
-        links = { MeshLinks.collect(store.records.value, sightings.sightings.value, self, SystemClock.elapsedRealtime()) },
+        links = {
+            MeshLinks.collect(
+                store.records.value, sightings.sightings.value, self, SystemClock.elapsedRealtime(), settings.linkAllowList.value,
+            )
+        },
         locate = { positionCapture.freshFix()?.also { rescuerPosition.value = it } },
         scope = scope,
     )
 
-    /** Emits on every change of what HQ sees; `true` while the rescuer is on duty. Drives [HqSync] auto-sync. */
-    val hqChanges: Flow<Boolean> = combine(store.records, store.commands, sightings.sightings, ownState.state) { _, _, _, own ->
+    /**
+     * Emits when the mesh brings news (records, commands) or the duty state changes; `true` while the rescuer is on
+     * duty. Drives [HqSync] auto-sync, also in the background (SPEC §13.1). BLE sightings are left out on purpose:
+     * they change every second, which would turn this into a 10-s sync-and-GPS loop with the app in the background.
+     * Fresh RSSI still reaches HQ with the next sync, and every 10 s while the app is on screen.
+     */
+    val hqChanges: Flow<Boolean> = combine(store.records, store.commands, ownState.state) { _, _, own ->
         own.mode == Mode.RESCUER
     }
 
