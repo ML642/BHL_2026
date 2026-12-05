@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RubbleMesh HQ</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>RubbleMesh HQ</h1>
+    <div id="counts"></div>
+    <div id="live" class="live off">offline</div>
+  </header>
+
+  <form id="key-form" hidden>
+    <label>API key <input id="key-input" type="password" autocomplete="off" required></label>
+    <button type="submit">Connect</button>
+  </form>
+
+  <main>
+    <section id="map-wrap">
+      <div id="map"></div>
+      <p id="map-offline" hidden>Map tiles need internet. The list on the right is live.</p>
+    </section>
+    <aside>
+      <h2>Victims by priority</h2>
+      <ol id="list"></ol>
+      <p id="empty">No victims reported yet. A rescuer phone sends them with <b>Sync</b>.</p>
+    </aside>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

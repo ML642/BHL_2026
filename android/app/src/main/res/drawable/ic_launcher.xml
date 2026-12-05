@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher icon: white exclamation on a red disc with concentric "signal" rings. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#FFD50000"
+        android:pathData="M24,2A22,22 0,1 0,46 24A22,22 0,0 0,24 2Z" />
+    <path
+        android:strokeColor="#66FFFFFF"
+        android:strokeWidth="2"
+        android:pathData="M24,9A15,15 0,1 0,39 24A15,15 0,0 0,24 9Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M21.5,13h5v14h-5zM21.5,30h5v5h-5z" />
+</vector>

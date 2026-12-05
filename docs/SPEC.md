@@ -31,6 +31,9 @@ Conventions used everywhere below:
 | D10 | Demo mode with an allow-list of peers | In one room every phone reaches every other; multi-hop would be invisible |
 | D11 | Key generation is a Gradle task on Tink Java, not Python | Python Tink has no Windows wheels as far as we know; one library = one keyset format |
 | D12 | No `has-medical` bit in the clear beacon | It is health data broadcast to anyone |
+| D13 | Nearby links stay open after the initial sync; new items are pushed over them. A quiet link (30 s) is rotated out only when all 3 slots are taken and a waiting peer's BLE `dataHash` differs from ours | Field-tested in `spike-mesh`: reconnecting costs seconds per hop, open links make `RING` and `DOWNLOADED` near-instant across hops |
+| D14 | `BEACON_ONLY` turns the mesh back on for 60 s after each rescuer beacon sighting (same window as the 100 ms boost) | Otherwise a victim that has switched to `BEACON_ONLY` can never receive `RING` (demo step 5) |
+| D15 | The Android gossip store is one binary snapshot file instead of Room | ≤ 500 signed records and ≤ 1000 commands, no plaintext profiles; avoids KSP/Room build risk. Items are re-validated on load |
 
 ---
 
@@ -62,7 +65,7 @@ rescuer key bundle has been imported (§3).
 | `IDLE` (0) | off | — | off | off (stretch: PendingIntent scan, §15.4) |
 | `SOS` (1) | on | 1 s | on | `LOW_POWER`, continuous, filtered |
 | `RELAY` (2) | on | 1 s | on | `LOW_POWER`, continuous, filtered |
-| `BEACON_ONLY` (3) | on | 1 s; **100 ms** for 60 s after the last rescuer sighting | off | `LOW_POWER`, continuous, filtered |
+| `BEACON_ONLY` (3) | on | 1 s; **100 ms** for 60 s after the last rescuer sighting | off; **on** for 60 s after the last rescuer sighting (D14) | `LOW_POWER`, continuous, filtered |
 | `RESCUER` (4) | on | 250 ms | on | `BALANCED` (list) / `LOW_LATENCY` (finder) |
 
 Transitions (owned by `ModeController`):
@@ -346,8 +349,10 @@ Flow:
 2. After receiving the peer's `INVENTORY`, each side sends the records the peer lacks or has older,
    and the commands the peer lacks. Batch them into frames of ≤ 30 KB, then send `DONE`.
 3. Each side validates and merges what it receives, recomputes `dataHash`, and updates its beacon.
-4. Once a side has both sent and received `DONE`, the initiator disconnects. Hard timeout: 20 s.
+4. The link stays open (D13). `DONE` only marks the end of the initial sync.
 5. Items that arrive while a session is open are pushed right away in a new `RECORDS`/`COMMANDS` frame.
+   Per peer, each side tracks what the peer is known to hold (its `INVENTORY`, plus everything sent to it or received
+   from it), so an item never crosses the same link twice and nothing loops.
 
 The rescuer takes part as a normal peer in mode `RESCUER`. It does not publish its own record.
 
@@ -432,7 +437,7 @@ Tags derived from the profile (sent to HQ instead of the profile):
 ## 13. HQ backend API
 
 Spring Boot 3, Java 21, H2 file DB at `backend/data/hq` (git-ignored). Every endpoint requires the header
-`X-Api-Key`. The value comes from env `RM_API_KEY` (demo default in `application.yml` for local runs only).
+`X-Api-Key` (or the query parameter `key`, because the browser's `EventSource` cannot send headers). The value comes from env `RM_API_KEY` (demo default in `application.yml` for local runs only).
 
 ### 13.1 `POST /api/sync`
 
@@ -461,6 +466,7 @@ Upsert by `nodeId`:
 
 - Record fields are replaced only when `recordVersion` is higher.
 - `observedAt` and `lastRssi` are replaced when `observedAt` is newer.
+- `battery` and `mode` follow whichever of the two is newer (they come from the live beacon as well as the record).
 - A new victim starts as `DETECTED`. Sync never changes the status.
 
 Uploads may arrive out of order and repeat. Both must be harmless.
@@ -533,8 +539,9 @@ Disturb is not bypassed in the MVP.
 
 ## 16. Demo mode
 
-- Settings → Demo → "Allowed peers": a list of discovered peers by short id, each with a toggle. Persisted.
-  An empty list means everyone is allowed.
+- Demo mode is off by default: a phone links with every phone nearby.
+- Settings → "Nearby phones" → "Demo: link only chosen phones" turns it on. Then each discovered peer (by short id)
+  has a toggle, and only peers switched on may link. Both the switch and the list are persisted.
 - Every screen shows the phone's own short id in large type in the top-right corner, so the team can set up the
   topology fast.
 - Demo topology: `A ↔ B ↔ C ↔ D`. A is not allow-listed on D and vice versa.
@@ -552,7 +559,7 @@ Disturb is not bypassed in the MVP.
                                ProfileV1, NodeRecord, Command, GossipFrame, DataHash, Priority, Tags
 /android/app/.../app/rubblemesh
   crypto/                      LocalKeys (AndroidKeysetManager), NodeSigner, ProfileCrypto, RescuerKeys, CommandSigner
-  data/                        Room: records, commands, own state; NodeStore implementation
+  data/                        NodeStore (+ file snapshot, D15), own state, profile, settings
   ble/                         BeaconAdvertiser, BeaconScanner, RssiFilter
   mesh/                        NearbyTransport, PeerPolicy, GossipSession, DemoTopology
   node/                        NodeService, ModeController, Siren

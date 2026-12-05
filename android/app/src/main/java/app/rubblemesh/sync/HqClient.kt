@@ -1,0 +1,162 @@
+package app.rubblemesh.sync
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import app.rubblemesh.protocol.NodeId
+import app.rubblemesh.ui.rescuer.VictimItem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+sealed interface SyncStatus {
+    data object Idle : SyncStatus
+    data object Running : SyncStatus
+    data class Done(val accepted: Int, val atMs: Long) : SyncStatus
+    data class Failed(val reason: String) : SyncStatus
+}
+
+/**
+ * Uploads derived victim fields to HQ (SPEC §13.1): score, tags, position, status. Never the profile.
+ * Runs on demand (Sync button), whenever a network becomes available, and while on duty whenever the mesh brings
+ * news (at most once per [MIN_INTERVAL_MS]). Event-driven: nothing runs while nothing changes.
+ */
+class HqSync(
+    context: Context,
+    private val rescuerId: NodeId,
+    private val hqUrl: () -> String,
+    private val apiKey: () -> String,
+    private val victims: () -> List<VictimItem>,
+    private val scope: CoroutineScope,
+) {
+    private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+    private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
+    val status: StateFlow<SyncStatus> = _status.asStateFlow()
+    private var callback: ConnectivityManager.NetworkCallback? = null
+    private var onChange: Job? = null
+
+    fun syncNow() {
+        if (_status.value == SyncStatus.Running) return
+        if (hqUrl().isBlank()) {
+            _status.value = SyncStatus.Failed("set HQ URL in ⚙ Settings")
+            return
+        }
+        _status.value = SyncStatus.Running
+        scope.launch {
+            val items = victims().filter { it.isSos }
+            _status.value = try {
+                SyncStatus.Done(post(buildBody(items)), System.currentTimeMillis())
+            } catch (e: Exception) { // IO, bad URL, bad JSON: all mean "not synced", shown to the rescuer
+                SyncStatus.Failed(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    /**
+     * Syncs automatically each time a network comes up, and each time [changes] emits `true` (the rescuer is on
+     * duty and the victim data changed), throttled to one sync per [MIN_INTERVAL_MS].
+     */
+    fun registerAutoSync(context: Context, changes: Flow<Boolean>) {
+        if (onChange == null) {
+            onChange = scope.launch {
+                changes.conflate().collect { onDuty ->
+                    if (!onDuty || hqUrl().isBlank()) return@collect
+                    syncNow()
+                    delay(MIN_INTERVAL_MS)
+                }
+            }
+        }
+        if (callback != null) return
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch { syncNow() }
+            }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }.onSuccess { callback = cb }
+    }
+
+    fun unregisterAutoSync(context: Context) {
+        onChange?.cancel()
+        onChange = null
+        val cb = callback ?: return
+        context.getSystemService(ConnectivityManager::class.java)?.let { runCatching { it.unregisterNetworkCallback(cb) } }
+        callback = null
+    }
+
+    private fun buildBody(items: List<VictimItem>): String {
+        val victims = JSONArray()
+        items.forEach { v ->
+            victims.put(
+                JSONObject()
+                    .put("nodeId", v.nodeId.hex)
+                    .put("recordVersion", v.recordVersion)
+                    .put("createdAt", v.createdAt)
+                    .put("lat", v.position?.lat ?: JSONObject.NULL)
+                    .put("lon", v.position?.lon ?: JSONObject.NULL)
+                    .put("accuracyM", v.accuracyM ?: JSONObject.NULL)
+                    .put("floor", v.floor ?: JSONObject.NULL)
+                    .put("dhDm", v.dhDm)
+                    .put("battery", v.battery)
+                    .put("mode", v.mode.name)
+                    .put("tags", JSONArray(v.tags.map { it.name }))
+                    .put("basePriority", v.basePriority)
+                    .put("observedAt", v.observedAt)
+                    .put("lastRssi", v.lastRssi ?: JSONObject.NULL),
+            )
+        }
+        return JSONObject()
+            .put("rescuerId", rescuerId.hex)
+            .put("sentAt", System.currentTimeMillis() / 1000)
+            .put("victims", victims)
+            .toString()
+    }
+
+    private suspend fun post(body: String): Int = withContext(Dispatchers.IO) {
+        val url = URL("${hqUrl()}/api/sync")
+        val connection = (wifiNetwork()?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = TIMEOUT_MS
+            connection.readTimeout = TIMEOUT_MS
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("X-Api-Key", apiKey())
+            connection.outputStream.use { it.write(body.toByteArray()) }
+            val code = connection.responseCode
+            if (code != 200) throw IOException("HQ answered $code")
+            val response = connection.inputStream.use { String(it.readBytes()) }
+            JSONObject(response).optInt("accepted", 0)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /**
+     * HQ is a laptop on the local Wi-Fi. When that Wi-Fi has no internet, Android sends traffic over mobile data,
+     * where the laptop cannot be reached; so requests are bound to the Wi-Fi network when there is one.
+     */
+    @Suppress("DEPRECATION") // allNetworks: the callback-based replacement is overkill for one lookup per sync
+    private fun wifiNetwork(): Network? = connectivity?.allNetworks?.firstOrNull {
+        connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    }
+
+    private companion object {
+        const val TIMEOUT_MS = 5_000
+        const val MIN_INTERVAL_MS = 10_000L
+    }
+}

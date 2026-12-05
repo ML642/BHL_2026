@@ -1,0 +1,84 @@
+package app.rubblemesh.data
+
+import android.content.Context
+import androidx.core.content.edit
+import app.rubblemesh.protocol.NodeId
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class Role { CIVILIAN, RESCUER }
+
+/** User settings: role, HQ connection and the demo allow-list (SPEC §12, §16). */
+class AppSettings(context: Context) {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    private val _role = MutableStateFlow(prefs.getString(KEY_ROLE, null)?.let { runCatching { Role.valueOf(it) }.getOrNull() })
+    val role: StateFlow<Role?> = _role.asStateFlow()
+
+    private val _allowList = MutableStateFlow(readAllowList())
+    /** Phones picked for the demo topology (SPEC §16). Used only while [demoTopology] is on. */
+    val allowList: StateFlow<Set<NodeId>> = _allowList.asStateFlow()
+
+    private val _demoTopology = MutableStateFlow(prefs.getBoolean(KEY_DEMO_TOPOLOGY, false))
+    /** Off by default: the phone links with every phone nearby. On: only with the phones in [allowList]. */
+    val demoTopology: StateFlow<Boolean> = _demoTopology.asStateFlow()
+
+    private val _linkAllowList = MutableStateFlow(effectiveAllowList())
+    /** What the mesh obeys: empty (everyone) unless the demo topology is on. */
+    val linkAllowList: StateFlow<Set<NodeId>> = _linkAllowList.asStateFlow()
+
+    var hqUrl: String
+        get() = prefs.getString(KEY_HQ_URL, DEFAULT_HQ_URL) ?: DEFAULT_HQ_URL
+        set(value) = prefs.edit { putString(KEY_HQ_URL, normalizeUrl(value)) }
+
+    var hqApiKey: String
+        get() = prefs.getString(KEY_HQ_API_KEY, DEFAULT_API_KEY) ?: DEFAULT_API_KEY
+        set(value) = prefs.edit { putString(KEY_HQ_API_KEY, value.trim()) }
+
+    fun setRole(role: Role?) {
+        prefs.edit { if (role == null) remove(KEY_ROLE) else putString(KEY_ROLE, role.name) }
+        _role.value = role
+    }
+
+    fun setAllowed(node: NodeId, allowed: Boolean) {
+        val next = if (allowed) _allowList.value + node else _allowList.value - node
+        prefs.edit { putStringSet(KEY_ALLOW_LIST, next.map { it.hex }.toSet()) }
+        _allowList.value = next
+        _linkAllowList.value = effectiveAllowList()
+    }
+
+    fun setDemoTopology(on: Boolean) {
+        prefs.edit { putBoolean(KEY_DEMO_TOPOLOGY, on) }
+        _demoTopology.value = on
+        _linkAllowList.value = effectiveAllowList()
+    }
+
+    fun clearAllowList() {
+        prefs.edit { remove(KEY_ALLOW_LIST) }
+        _allowList.value = emptySet()
+        _linkAllowList.value = effectiveAllowList()
+    }
+
+    private fun effectiveAllowList(): Set<NodeId> = if (_demoTopology.value) _allowList.value else emptySet()
+
+    /** "172.20.10.4:8080" → "http://172.20.10.4:8080"; trailing slashes removed. */
+    private fun normalizeUrl(value: String): String {
+        val url = value.trim().trimEnd('/')
+        return if (url.isEmpty() || url.startsWith("http://") || url.startsWith("https://")) url else "http://$url"
+    }
+
+    private fun readAllowList(): Set<NodeId> = prefs.getStringSet(KEY_ALLOW_LIST, emptySet()).orEmpty()
+        .mapNotNull { runCatching { NodeId.fromHex(it) }.getOrNull() }
+        .toSet()
+
+    private companion object {
+        const val KEY_ROLE = "role"
+        const val KEY_HQ_URL = "hq_url"
+        const val KEY_HQ_API_KEY = "hq_api_key"
+        const val KEY_ALLOW_LIST = "allow_list"
+        const val KEY_DEMO_TOPOLOGY = "demo_topology"
+        const val DEFAULT_HQ_URL = ""
+        const val DEFAULT_API_KEY = "rubblemesh-demo"
+    }
+}

@@ -1,0 +1,114 @@
+package app.rubblemesh.node
+
+import app.rubblemesh.ble.AdvInterval
+import app.rubblemesh.ble.ScanProfile
+import app.rubblemesh.crypto.Ed25519Signer
+import app.rubblemesh.crypto.Ed25519Verifier
+import app.rubblemesh.data.CapturedPosition
+import app.rubblemesh.data.InMemoryOwnStateStore
+import app.rubblemesh.data.NodeStore
+import app.rubblemesh.mesh.FakeSiren
+import app.rubblemesh.protocol.Beacon
+import app.rubblemesh.protocol.Mode
+import app.rubblemesh.protocol.NodeId
+import app.rubblemesh.protocol.ProfileV1
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NodeRulesTest {
+    private var now = 1_764_939_000L
+    private val signer = Ed25519Signer.generate()
+    private val store = NodeStore(Ed25519Verifier, Ed25519Signer.generate().publicKey)
+    private val own = InMemoryOwnStateStore()
+    private val siren = FakeSiren()
+    private val controller = ModeController(own, store, signer.nodeId, siren, nowSeconds = { now })
+
+    @Test
+    fun sosStartsASessionOnceAndCancelReturnsToIdle() {
+        assertTrue(controller.onSos())
+        assertEquals(Mode.SOS, controller.mode)
+        assertEquals(now, own.state.value.createdAt)
+        assertFalse("second tap does not restart the session", controller.onSos())
+
+        controller.onCancel()
+        assertEquals(Mode.IDLE, controller.mode)
+        assertEquals(0L, own.state.value.createdAt)
+    }
+
+    @Test
+    fun relayOnlyFromIdleAndRescuedStopsTheSiren() {
+        controller.onSos()
+        controller.onRelay()
+        assertEquals("cannot switch an SOS phone to relay", Mode.SOS, controller.mode)
+        controller.onRescued()
+        assertEquals(Mode.IDLE, controller.mode)
+        assertEquals(1, siren.stops)
+        controller.onRelay()
+        assertEquals(Mode.RELAY, controller.mode)
+    }
+
+    @Test
+    fun lateFixFromAnOldSessionIsIgnored() {
+        controller.onSos()
+        val oldSession = own.state.value.createdAt
+        controller.onCancel()
+        now += 10
+        controller.onSos()
+        controller.onPositionCaptured(CapturedPosition(52.0, 21.0, 10, false), oldSession)
+        assertNull(own.state.value.position)
+        controller.onPositionCaptured(CapturedPosition(52.0, 21.0, 10, false), own.state.value.createdAt)
+        assertEquals(52.0, own.state.value.position!!.lat, 0.0)
+    }
+
+    @Test
+    fun beaconOnlyNeedsTheOwnRecordFirst() {
+        controller.onSos()
+        controller.evaluateBeaconOnly()
+        assertEquals("no own record published yet", Mode.SOS, controller.mode)
+    }
+
+    @Test
+    fun radioPlanFollowsTheModeTable() {
+        assertNull(RadioPlan.of(Mode.IDLE, false, null).advertise)
+        val sos = RadioPlan.of(Mode.SOS, false, null)
+        assertEquals(AdvInterval.SLOW, sos.advertise)
+        assertEquals(ScanProfile.LOW_POWER, sos.scan!!.profile)
+        assertTrue(sos.mesh)
+
+        val quiet = RadioPlan.of(Mode.BEACON_ONLY, false, null)
+        assertFalse(quiet.mesh)
+        assertEquals(AdvInterval.SLOW, quiet.advertise)
+        val boosted = RadioPlan.of(Mode.BEACON_ONLY, true, null)
+        assertTrue("mesh back on while a rescuer is near", boosted.mesh)
+        assertEquals(AdvInterval.FAST, boosted.advertise)
+
+        val target = NodeId.fromHex("0102030405a6")
+        assertEquals(ScanProfile.BALANCED, RadioPlan.of(Mode.RESCUER, false, null).scan!!.profile)
+        val finder = RadioPlan.of(Mode.RESCUER, false, target).scan!!
+        assertEquals(ScanProfile.LOW_LATENCY, finder.profile)
+        assertEquals(target, finder.target)
+    }
+
+    @Test
+    fun floorIsUsedOnlyNearHome() {
+        val profile = ProfileV1.builder().homeFloor(4).home(52_229_700, 21_012_200).build()
+        assertEquals(4, BeaconFactory.floorFor(CapturedPosition(0.0, 0.0, 0, fromHome = true), profile))
+        assertEquals(4, BeaconFactory.floorFor(CapturedPosition(52.2301, 21.0122, 12, false), profile))
+        assertEquals(Beacon.FLOOR_UNKNOWN, BeaconFactory.floorFor(CapturedPosition(52.2400, 21.0122, 12, false), profile))
+        assertEquals(Beacon.FLOOR_UNKNOWN, BeaconFactory.floorFor(null, profile))
+        assertEquals(Beacon.FLOOR_UNKNOWN, BeaconFactory.floorFor(CapturedPosition(0.0, 0.0, 0, true), ProfileV1.builder().build()))
+    }
+
+    @Test
+    fun relayRecordCarriesNoProfile() {
+        controller.onRelay()
+        OwnRecordPublisher(signer, store).publish(own.state.value, null, byteArrayOf(1, 2, 3), 80, now)
+        val record = store.record(signer.nodeId)!!.record
+        assertFalse(record.hasProfile)
+        assertFalse(record.isSos)
+        assertFalse(record.beacon.hasProfile)
+    }
+}

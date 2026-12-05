@@ -1,0 +1,252 @@
+package app.rubblemesh.node
+
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
+import app.rubblemesh.RubbleMeshApp
+import app.rubblemesh.ble.BeaconAdvertiser
+import app.rubblemesh.ble.BeaconScanner
+import app.rubblemesh.mesh.GossipEngine
+import app.rubblemesh.mesh.NearbyTransport
+import app.rubblemesh.mesh.PeerPolicy
+import app.rubblemesh.protocol.Bytes
+import app.rubblemesh.protocol.Mode
+import app.rubblemesh.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+
+/**
+ * Foreground service that owns every radio (SPEC §9.5, §15.1): Nearby gossip, BLE beacon and BLE scan.
+ * It runs in every mode except IDLE and keeps working with the screen off or the app swiped away.
+ * The UI only observes state through [app.rubblemesh.AppGraph].
+ */
+class NodeService : Service() {
+    private val graph get() = RubbleMeshApp.graph
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var engine: GossipEngine
+    private lateinit var transport: NearbyTransport
+    private lateinit var advertiser: BeaconAdvertiser
+    private lateinit var scanner: BeaconScanner
+    private lateinit var publisher: OwnRecordPublisher
+
+    private val battery = MutableStateFlow(100)
+    private val rescuerNearby = MutableStateFlow(false)
+    private var rescuerTimeout: Job? = null
+    private var plan: RadioPlan? = null
+    private var started = false
+
+    override fun onCreate() {
+        super.onCreate()
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(graph.modeController.mode), foregroundType())
+        } catch (e: RuntimeException) {
+            EventLog.add("✗ foreground service refused: ${e.message}")
+            stopSelf()
+            return
+        }
+        started = true
+        val log = EventLog::add
+        engine = GossipEngine(graph.self, graph.store, { graph.modeController.mode }, graph.modeController::onCommand, log)
+        transport = NearbyTransport(
+            context = this,
+            self = graph.self,
+            listener = engine,
+            allowList = graph.settings.linkAllowList,
+            policy = PeerPolicy(),
+            peerHash = graph.sightings::dataHashHex,
+            myHash = { graph.store.dataHashHex.value },
+            log = log,
+        )
+        advertiser = BeaconAdvertiser(this, log)
+        scanner = BeaconScanner(this, graph.sightings::add, log)
+        publisher = OwnRecordPublisher(graph.signer, graph.store)
+        registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        observe()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            if (graph.modeController.mode == Mode.RESCUER) graph.modeController.onRescuerDuty(false)
+            else graph.modeController.onRescued()
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        if (started) {
+            unregisterReceiver(batteryReceiver)
+            transport.stop()
+            advertiser.stop()
+            scanner.stop()
+            graph.meshPeers.value = emptyList()
+        }
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    @OptIn(FlowPreview::class)
+    private fun observe() {
+        val state = graph.ownState.state
+        val mode = state.map { it.mode }.distinctUntilChanged()
+
+        // Radios follow the mode, the rescuer-nearby window and the finder target.
+        combine(mode, rescuerNearby, graph.finderTarget) { m, nearby, target -> m to RadioPlan.of(m, nearby, target) }
+            .onEach { (m, next) -> applyPlan(m, next) }
+            .launchIn(scope)
+
+        // Own record: re-signed only on meaningful changes (SPEC §7).
+        combine(state, graph.profiles.sharedCiphertext, battery.map { it / 10 }.distinctUntilChanged()) { s, ct, _ -> s to ct }
+            .onEach { (s, ct) -> publishOwnRecord(s, ct) }
+            .launchIn(scope)
+
+        // Beacon payload: dataHash debounced 5 s; minutes tick once a minute (SPEC §4.2).
+        val hash = graph.store.dataHashHex
+        val debouncedHash = merge(flowOf(hash.value), hash.drop(1).debounce(HASH_DEBOUNCE_MS))
+        combine(state, battery, debouncedHash, minuteTicks()) { s, b, h, _ -> Triple(s, b, h) }
+            .onEach { (s, b, h) -> updateBeacon(s, b, h) }
+            .launchIn(scope)
+
+        // Gossip: push anything new to linked peers; re-check the BEACON_ONLY rule.
+        merge(graph.store.records, graph.store.commands)
+            .onEach {
+                engine.pushAll()
+                graph.modeController.evaluateBeaconOnly()
+            }
+            .launchIn(scope)
+
+        graph.settings.linkAllowList.drop(1).onEach { transport.onAllowListChanged() }.launchIn(scope)
+        transport.peerViews.onEach { graph.meshPeers.value = it }.launchIn(scope)
+        graph.sightings.lastRescuerSeenMs.drop(1).onEach(::onRescuerSeen).launchIn(scope)
+        mode.onEach { NotificationManagerCompat.from(this).notifyIfAllowed(it) }.launchIn(scope)
+    }
+
+    private fun applyPlan(mode: Mode, next: RadioPlan) {
+        if (mode == Mode.IDLE) {
+            stopSelf()
+            return
+        }
+        val previous = plan
+        plan = next
+        scanner.apply(next.scan)
+        if (next.mesh && !transport.isRunning) transport.start(mode)
+        if (!next.mesh && transport.isRunning) transport.stop()
+        if (next.advertise == null) advertiser.stop()
+        if (previous?.advertise != next.advertise) updateBeacon(graph.ownState.state.value, battery.value, graph.store.dataHashHex.value)
+    }
+
+    private fun publishOwnRecord(state: app.rubblemesh.data.OwnState, ciphertext: ByteArray?) {
+        if (state.mode !in PUBLISHING_MODES) return
+        publisher.publish(state, graph.profiles.profile.value, ciphertext, battery.value, nowSeconds())
+    }
+
+    private fun updateBeacon(state: app.rubblemesh.data.OwnState, batteryPct: Int, hashHex: String) {
+        val interval = plan?.advertise ?: return
+        val hasProfile = state.mode != Mode.RELAY && state.mode != Mode.RESCUER && graph.profiles.sharedCiphertext.value != null
+        val beacon = BeaconFactory.build(
+            graph.self, state, graph.profiles.profile.value, batteryPct, Bytes.fromHex(hashHex), nowSeconds(), hasProfile,
+        )
+        advertiser.advertise(beacon, interval)
+    }
+
+    /** A rescuer beacon opens a 60-s window: faster beacon and, in BEACON_ONLY, the mesh back on (SPEC §2, D14). */
+    private fun onRescuerSeen(seenAtMs: Long) {
+        rescuerNearby.value = true
+        rescuerTimeout?.cancel()
+        val remaining = RESCUER_WINDOW_MS - (SystemClock.elapsedRealtime() - seenAtMs)
+        rescuerTimeout = scope.launch {
+            delay(remaining.coerceAtLeast(0))
+            rescuerNearby.value = false
+        }
+    }
+
+    private fun minuteTicks() = flow {
+        while (true) {
+            emit(Unit)
+            delay(60_000)
+        }
+    }
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            if (level >= 0 && scale > 0) battery.value = level * 100 / scale
+        }
+    }
+
+    private fun NotificationManagerCompat.notifyIfAllowed(mode: Mode) {
+        if (areNotificationsEnabled()) runCatching { notify(NOTIFICATION_ID, notification(mode)) }
+    }
+
+    private fun notification(mode: Mode) = run {
+        val manager = NotificationManagerCompat.from(this)
+        manager.createNotificationChannel(
+            NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW).setName("RubbleMesh").build(),
+        )
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, NodeService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val (title, action) = when (mode) {
+            Mode.SOS -> "SOS active — keep the phone with you" to "Cancel SOS / I'm rescued"
+            Mode.BEACON_ONLY -> "Rescuers have your data — beacon only" to "I'm rescued"
+            Mode.RELAY -> "Relaying for people nearby" to "Stop relaying"
+            Mode.RESCUER -> "Rescuer mode" to "Stop"
+            Mode.IDLE -> "RubbleMesh" to "Stop"
+        }
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentTitle(title)
+            .setContentText("Node ${graph.self.shortId}")
+            .setContentIntent(open)
+            .addAction(0, action, stop)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun foregroundType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+
+    private fun nowSeconds() = System.currentTimeMillis() / 1000
+
+    companion object {
+        const val ACTION_STOP = "app.rubblemesh.STOP"
+        private const val CHANNEL_ID = "node"
+        private const val NOTIFICATION_ID = 1
+        private const val HASH_DEBOUNCE_MS = 5_000L
+        private const val RESCUER_WINDOW_MS = 60_000L
+        private val PUBLISHING_MODES = setOf(Mode.SOS, Mode.RELAY, Mode.BEACON_ONLY)
+    }
+}

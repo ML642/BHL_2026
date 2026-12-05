@@ -1,0 +1,18 @@
+server:
+  port: 8080
+  # Phones on the demo Wi-Fi reach the laptop by its LAN address.
+  address: 0.0.0.0
+
+spring:
+  datasource:
+    # File DB in backend/data/ (git-ignored). Survives restarts during the demo.
+    url: jdbc:h2:file:./data/hq
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+
+rm:
+  # Demo default for local runs only. Set RM_API_KEY for anything else.
+  api-key: ${RM_API_KEY:rubblemesh-demo}

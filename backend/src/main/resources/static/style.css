@@ -1,0 +1,88 @@
+:root {
+  --bg: #111;
+  --panel: #1c1c1c;
+  --text: #f2f2f2;
+  --muted: #a8a8a8;
+  --detected: #e53935;
+  --assigned: #f9a825;
+  --extracted: #43a047;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font: 16px/1.4 system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 12px 20px;
+  background: var(--panel);
+}
+
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 18px; margin: 0 0 12px; }
+
+#counts { flex: 1; color: var(--muted); }
+
+.live { padding: 4px 12px; border-radius: 12px; font-weight: 700; }
+.live.on { background: var(--extracted); }
+.live.poll { background: var(--assigned); color: #000; }
+.live.off { background: var(--detected); }
+
+#key-form { padding: 20px; display: flex; gap: 12px; align-items: center; }
+[hidden] { display: none !important; } /* the flex rule above would otherwise override the hidden attribute */
+#key-form input, #key-form button { font-size: 16px; padding: 8px 12px; }
+
+main { flex: 1; display: flex; min-height: 0; }
+
+#map-wrap { flex: 2; position: relative; }
+#map { position: absolute; inset: 0; }
+#map-offline { padding: 20px; color: var(--muted); }
+
+aside { flex: 1; min-width: 340px; padding: 16px; overflow-y: auto; }
+
+#list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+
+.victim {
+  background: var(--panel);
+  border-left: 8px solid var(--detected);
+  border-radius: 8px;
+  padding: 12px;
+}
+.victim.TEAM_ASSIGNED { border-color: var(--assigned); }
+.victim.EXTRACTED { border-color: var(--extracted); opacity: 0.7; }
+
+.victim .top { display: flex; align-items: baseline; gap: 12px; }
+.victim .id { font: 700 24px monospace; }
+.victim .score { font-size: 20px; font-weight: 700; }
+.victim .status { margin-left: auto; font-weight: 700; }
+.victim .meta { color: var(--muted); font-size: 14px; margin-top: 4px; }
+
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tag { background: #333; border-radius: 4px; padding: 2px 8px; font-size: 13px; font-weight: 700; }
+
+.actions { display: flex; gap: 8px; margin-top: 10px; }
+.actions button {
+  flex: 1;
+  min-height: 44px;
+  font-size: 16px;
+  font-weight: 700;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.actions .show { background: #1e88e5; color: #fff; }
+.actions .assign { background: var(--assigned); color: #000; }
+.actions .extract { background: var(--extracted); color: #fff; }
+.actions button:disabled { opacity: 0.3; cursor: default; }
+
+.leaflet-popup-content { color: #111; font-size: 14px; }
