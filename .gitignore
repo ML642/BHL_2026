@@ -6,6 +6,7 @@ backend/data/
 
 # Gradle / IDE
 .gradle/
+.kotlin/
 build/
 local.properties
 .idea/

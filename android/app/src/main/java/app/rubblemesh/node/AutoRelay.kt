@@ -3,6 +3,7 @@ package app.rubblemesh.node
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanFilter
@@ -11,6 +12,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -49,7 +51,23 @@ class AutoRelay(
 ) {
     private var registered = false
 
+    private val bluetoothReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_ON) {
+                refresh()
+            } else if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_OFF) {
+                registered = false
+            }
+        }
+    }
+
     fun bind(scope: CoroutineScope) {
+        ContextCompat.registerReceiver(
+            context,
+            bluetoothReceiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         combine(own.map { it.mode }, settings.role, settings.autoRelay) { mode, role, on ->
             on && role == Role.CIVILIAN && mode == Mode.IDLE
         }.distinctUntilChanged().onEach { wanted -> if (wanted) register() else unregister() }.launchIn(scope)
@@ -63,6 +81,12 @@ class AutoRelay(
                 }
             }
             .launchIn(scope)
+    }
+
+    /** Re-tries registration after permissions are granted or Bluetooth is turned on. */
+    fun refresh() {
+        val wanted = settings.autoRelay.value && settings.role.value == Role.CIVILIAN && own.value.mode == Mode.IDLE
+        if (wanted && !registered) register() else if (!wanted && registered) unregister()
     }
 
     /** Called by [AutoRelayReceiver] for an SOS beacon from another phone. */

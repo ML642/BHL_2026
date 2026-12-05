@@ -1,6 +1,7 @@
 package app.rubblemesh.protocol;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -50,5 +51,14 @@ class PositionTest {
         assertEquals(0, Position.bearingDegrees(a, new Position.LatLon(52.001, 21.0)), 0.5);
         assertEquals(90, Position.bearingDegrees(a, new Position.LatLon(52.0, 21.001)), 0.5);
         assertEquals(111.2, Position.distanceMetres(a, new Position.LatLon(52.001, 21.0)), 0.5);
+    }
+
+    @Test
+    void wrapsAcrossAntimeridianAndRejectsNonFiniteRef() {
+        Position.Offset o = Position.encode(0.0, -179.99);
+        Position.LatLon back = Position.decode(o.dx, o.dy, 0.0, 179.99);
+        assertTrue(back.lon >= -180.0 && back.lon <= 180.0, "lon out of range: " + back.lon);
+        assertTrue(Position.distanceMetres(new Position.LatLon(0.0, -179.99), back) < 1.5);
+        assertThrows(IllegalArgumentException.class, () -> Position.decode(0, 0, Double.NaN, 21.0));
     }
 }

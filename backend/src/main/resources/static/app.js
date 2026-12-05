@@ -23,6 +23,9 @@ let rescuerLayer = null; // Leaflet layer group, on the map only while the toggl
 let showRescuers = localStorage.getItem(SHOW_RESCUERS_STORAGE) !== 'off';
 let map = null;
 let pollTimer = null;
+let stream = null;
+let reconnectTimer = null;
+let startTimer = null;
 let fittedOnce = false;
 
 function apiKey() { return localStorage.getItem(KEY_STORAGE); }
@@ -33,10 +36,21 @@ async function api(path, options = {}) {
     headers: { 'X-Api-Key': apiKey(), 'Content-Type': 'application/json', ...(options.headers || {}) },
   });
   if (res.status === 401) { askForKey(); throw new Error('unauthorized'); }
+  if (!res.ok) throw new Error(`http ${res.status}`);
   return res;
 }
 
+function stopLive() {
+  stopPolling();
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  clearTimeout(startTimer);
+  startTimer = null;
+  if (stream) { stream.close(); stream = null; }
+}
+
 function askForKey() {
+  stopLive();
   localStorage.removeItem(KEY_STORAGE);
   document.getElementById('key-form').hidden = false;
 }
@@ -52,13 +66,13 @@ document.getElementById('key-form').addEventListener('submit', (e) => {
 
 async function loadAll() {
   const [victimRes, linkRes, rescuerRes] = await Promise.all([api('/api/victims'), api('/api/links'), api('/api/rescuers')]);
-  const list = await victimRes.json();
+  const [victimList, linkList, rescuerList] = await Promise.all([victimRes.json(), linkRes.json(), rescuerRes.json()]);
   victims.clear();
-  list.forEach((v) => victims.set(v.nodeId, v));
+  victimList.forEach((v) => victims.set(v.nodeId, v));
   links.clear();
-  (await linkRes.json()).forEach((l) => links.set(`${l.from}>${l.to}`, l));
+  linkList.forEach((l) => links.set(`${l.from}>${l.to}`, l));
   rescuers.clear();
-  (await rescuerRes.json()).forEach((r) => rescuers.set(r.rescuerId, r));
+  rescuerList.forEach((r) => rescuers.set(r.rescuerId, r));
   render();
 }
 
@@ -85,7 +99,12 @@ async function setStatus(nodeId, status) {
 // ---------------------------------------------------------------- live updates
 
 function connectStream() {
+  if (!apiKey()) return;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  if (stream) { stream.close(); stream = null; }
   const source = new EventSource(`/api/stream?key=${encodeURIComponent(apiKey())}`);
+  stream = source;
   source.onopen = () => {
     setLive('on', 'live');
     stopPolling();
@@ -95,10 +114,13 @@ function connectStream() {
   source.addEventListener('link', (e) => upsertLink(JSON.parse(e.data)));
   source.addEventListener('rescuer', (e) => upsertRescuer(JSON.parse(e.data)));
   source.onerror = () => {
+    if (stream !== source) return;
+    if (!apiKey()) { stopLive(); return; }
     setLive('poll', 'polling');
     startPolling(); // poll until the stream is back
     if (source.readyState === EventSource.CLOSED) { // the browser gave up (e.g. HQ restarted): reopen ourselves
-      setTimeout(connectStream, POLL_MS);
+      stream = null;
+      reconnectTimer = setTimeout(connectStream, POLL_MS);
     }
   };
 }
@@ -133,8 +155,8 @@ function describe(v) {
   const parts = [];
   if (v.lat === null || v.lon === null) parts.push('no position (victim or rescuer phone has no location fix)');
   if (v.floor !== null && v.floor !== undefined) parts.push(`floor ${v.floor}`);
-  if (v.dhDm) parts.push(`fell ${(-v.dhDm / 10).toFixed(1)} m`);
-  parts.push(`${minutesSince(v.createdAt)} min since SOS`);
+  if (v.dhDm) parts.push(v.dhDm < 0 ? `fell ${(-v.dhDm / 10).toFixed(1)} m` : `rose ${(v.dhDm / 10).toFixed(1)} m`);
+  if (v.createdAt > 0) parts.push(`${minutesSince(v.createdAt)} min since SOS`);
   parts.push(`battery ${v.battery}%`);
   parts.push(v.mode.replace('_', ' ').toLowerCase());
   if (v.lastRssi !== null && v.lastRssi !== undefined) parts.push(`${v.lastRssi} dBm`);
@@ -215,7 +237,8 @@ function popup(v) {
 function renderMap() {
   if (!map) return;
   const located = sorted().filter((v) => v.lat !== null && v.lon !== null);
-  markers.forEach((m, id) => { if (!victims.has(id)) { m.remove(); markers.delete(id); } });
+  const locatedIds = new Set(located.map((v) => v.nodeId));
+  markers.forEach((m, id) => { if (!locatedIds.has(id)) { m.remove(); markers.delete(id); } });
   located.forEach((v) => {
     const style = {
       radius: 8 + Math.min(v.priority, 40) / 2,
@@ -236,7 +259,7 @@ function renderMap() {
 
 /** Frames the first points that arrive (victims, plus rescuers while shown); later updates keep the user's view. */
 function fitOnce() {
-  if (fittedOnce) return;
+  if (fittedOnce || view !== 'map') return;
   const points = sorted().filter((v) => v.lat !== null && v.lon !== null).map((v) => [v.lat, v.lon]);
   if (showRescuers) rescuers.forEach((r) => points.push([r.lat, r.lon]));
   if (!points.length) return;
@@ -290,7 +313,10 @@ document.getElementById('toggle-rescuers').onclick = () => setShowRescuers(!show
 
 function focusOnMap(nodeId) {
   const m = markers.get(nodeId);
-  if (map && m) { map.setView(m.getLatLng(), Math.max(map.getZoom(), 17)); m.openPopup(); }
+  if (!map || !m) return;
+  if (view !== 'map') showView('map');
+  map.setView(m.getLatLng(), Math.max(map.getZoom(), 17));
+  m.openPopup();
 }
 
 // ---------------------------------------------------------------- mesh graph (SPEC §14)
@@ -417,7 +443,7 @@ function showView(next) {
   document.getElementById('map').hidden = next !== 'map';
   document.getElementById('mesh').hidden = next !== 'mesh';
   document.getElementById('map-tools').hidden = next !== 'map';
-  if (next === 'map' && map) map.invalidateSize();
+  if (next === 'map' && map) { map.invalidateSize(); fitOnce(); }
   renderGraph();
 }
 
@@ -427,10 +453,12 @@ document.getElementById('view-mesh').onclick = () => showView('mesh');
 // ---------------------------------------------------------------- start
 
 function start() {
+  clearTimeout(startTimer);
+  startTimer = null;
   loadAll().then(connectStream).catch((e) => {
     if (e.message === 'unauthorized') return; // the key form is shown again
     setLive('off', 'offline');
-    setTimeout(start, POLL_MS); // HQ not reachable yet (e.g. still starting): try again
+    startTimer = setTimeout(start, POLL_MS); // HQ not reachable yet (e.g. still starting): try again
   });
 }
 

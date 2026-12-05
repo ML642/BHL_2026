@@ -13,11 +13,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.rubblemesh.AppGraph
 import app.rubblemesh.data.Role
 import app.rubblemesh.mesh.PeerView
@@ -45,8 +53,11 @@ import app.rubblemesh.ui.setup.ProfileScreen
 import app.rubblemesh.ui.setup.Readiness
 import app.rubblemesh.ui.setup.ReadinessScreen
 import app.rubblemesh.ui.setup.RoleScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Screens pushed on top of the role's home screen. */
 private sealed interface Route {
@@ -59,22 +70,57 @@ private sealed interface Route {
     data object MeshGraph : Route
 }
 
+private val RouteStackSaver = listSaver<SnapshotStateList<Route>, String>(
+    save = { list ->
+        list.map { r ->
+            when (r) {
+                Route.Settings -> "Settings"
+                Route.Readiness -> "Readiness"
+                Route.Debug -> "Debug"
+                Route.EditProfile -> "EditProfile"
+                Route.MeshGraph -> "MeshGraph"
+                is Route.Detail -> "Detail:${r.node.hex}"
+                is Route.Finder -> "Finder:${r.node.hex}"
+            }
+        }
+    },
+    restore = { saved ->
+        mutableStateListOf<Route>().apply {
+            saved.mapNotNull { s ->
+                when {
+                    s == "Settings" -> Route.Settings
+                    s == "Readiness" -> Route.Readiness
+                    s == "Debug" -> Route.Debug
+                    s == "EditProfile" -> Route.EditProfile
+                    s == "MeshGraph" -> Route.MeshGraph
+                    s.startsWith("Detail:") -> runCatching { Route.Detail(NodeId.fromHex(s.removePrefix("Detail:"))) }.getOrNull()
+                    s.startsWith("Finder:") -> runCatching { Route.Finder(NodeId.fromHex(s.removePrefix("Finder:"))) }.getOrNull()
+                    else -> null
+                }
+            }.forEach(::add)
+        }
+    },
+)
+
 /** Navigation: a tiny back stack over the role's home screen. All state comes from [AppGraph] flows. */
 @Composable
 fun AppRoot(graph: AppGraph) {
     val context = LocalContext.current
     val role by graph.settings.role.collectAsStateWithLifecycle()
-    val stack = remember { mutableStateListOf<Route>() }
+    val stack = rememberSaveable(saver = RouteStackSaver) { mutableStateListOf() }
     val push: (Route) -> Unit = { stack.add(it) }
     val pop: () -> Unit = { stack.removeLastOrNull() }
     val shortId = graph.self.shortId
     val openDebug = { push(Route.Debug) }
 
-    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        graph.autoRelay.refresh()
+    }
     LaunchedEffect(Unit) {
         if (!Readiness.permissionsGranted(context)) permissions.launch(Readiness.requiredPermissions())
     }
     BackHandler(enabled = stack.isNotEmpty(), onBack = pop)
+    PeriodicHqSync(graph)
 
     when (val route = stack.lastOrNull()) {
         null -> Home(graph, role, push)
@@ -86,7 +132,7 @@ fun AppRoot(graph: AppGraph) {
         Route.EditProfile -> {
             val profile by graph.profiles.profile.collectAsStateWithLifecycle()
             ProfileScreen(shortId, profile, onBack = pop, onDebug = openDebug) { p, consentAt ->
-                graph.profiles.save(p, consentAt)
+                withContext(Dispatchers.IO) { graph.profiles.save(p, consentAt) }
                 pop()
             }
         }
@@ -117,10 +163,11 @@ fun AppRoot(graph: AppGraph) {
             }
             val victims = rememberVictims(graph)
             val victim = victims.firstOrNull { it.nodeId == route.node }
+            val actions = rescuerActions(graph, push)
             FinderScreen(
                 route.node, graph.sightings.raw, onBack = pop,
-                onRing = { victim?.let { graph.actions.issueCommand(Command.Kind.RING, it.nodeId, it.createdAt) } },
-                onRingStop = { victim?.let { graph.actions.issueCommand(Command.Kind.RING_STOP, it.nodeId, it.createdAt) } },
+                onRing = { victim?.let(actions.ring) },
+                onRingStop = { victim?.let(actions.ringStop) },
             )
         }
     }
@@ -133,6 +180,7 @@ private fun Home(graph: AppGraph, role: Role?, push: (Route) -> Unit) {
     val openDebug = { push(Route.Debug) }
     val profile by graph.profiles.profile.collectAsStateWithLifecycle()
     val imported by graph.rescuerKeys.imported.collectAsStateWithLifecycle()
+    var finishingImport by rememberSaveable { mutableStateOf(false) }
 
     when {
         role == null -> RoleScreen(
@@ -143,7 +191,7 @@ private fun Home(graph: AppGraph, role: Role?, push: (Route) -> Unit) {
         role == Role.CIVILIAN && profile == null -> ProfileScreen(
             shortId, null, onBack = { graph.settings.setRole(null) }, onDebug = openDebug,
         ) { p, consentAt ->
-            graph.profiles.save(p, consentAt)
+            withContext(Dispatchers.IO) { graph.profiles.save(p, consentAt) }
             push(Route.Readiness)
         }
         role == Role.CIVILIAN -> {
@@ -162,9 +210,19 @@ private fun Home(graph: AppGraph, role: Role?, push: (Route) -> Unit) {
                 onGuardOk = { GuardService.send(context, GuardService.ACTION_OK) },
             )
         }
-        !imported -> ImportKeysScreen(shortId, openDebug, onBack = { graph.settings.setRole(null) }) { bytes ->
-            runCatching { graph.rescuerKeys.import(bytes); graph.victimBoard.forget() }
-                .exceptionOrNull()?.let { it.message ?: "Import failed" }
+        !imported || finishingImport -> ImportKeysScreen(
+            shortId,
+            openDebug,
+            onBack = { finishingImport = false; graph.settings.setRole(null) },
+            onDone = { finishingImport = false },
+        ) { bytes ->
+            finishingImport = true
+            val error = withContext(Dispatchers.IO) {
+                runCatching { graph.rescuerKeys.import(bytes); graph.victimBoard.forget() }
+                    .exceptionOrNull()?.let { it.message ?: "Import failed" }
+            }
+            if (error != null) finishingImport = false
+            error
         }
         else -> RescuerHome(graph, push)
     }
@@ -240,8 +298,22 @@ private fun rememberVictims(graph: AppGraph): List<VictimItem> {
             tick++
         }
     }
-    return remember(records, commands, sightings, position, tick) {
-        graph.victimBoard.items(records, sightings, position, System.currentTimeMillis() / 1000)
+    val items by produceState<List<VictimItem>>(emptyList(), records, commands, sightings, position, tick) {
+        value = withContext(Dispatchers.Default) {
+            graph.victimBoard.items(records, sightings, position, System.currentTimeMillis() / 1000)
+        }
+    }
+    return items
+}
+
+/** Rescuer on duty with the app on screen: sync to HQ every 10 s (SPEC §13.1). Stops in the background. */
+@Composable
+private fun PeriodicHqSync(graph: AppGraph) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            graph.hqSync.syncPeriodically(graph.ownState.state.map { it.mode == Mode.RESCUER })
+        }
     }
 }
 

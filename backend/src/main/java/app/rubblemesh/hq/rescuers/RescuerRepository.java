@@ -31,8 +31,7 @@ public class RescuerRepository {
     }
 
     private static RescuerPosition map(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
-        int accuracy = rs.getInt("accuracy_m");
         return new RescuerPosition(rs.getString("rescuer_id"), rs.getDouble("lat"), rs.getDouble("lon"),
-                rs.wasNull() ? null : accuracy, rs.getLong("updated_at"));
+                rs.getObject("accuracy_m", Integer.class), rs.getLong("updated_at"));
     }
 }

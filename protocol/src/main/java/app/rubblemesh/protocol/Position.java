@@ -24,6 +24,9 @@ public final class Position {
      * closest to it. Correct while the victim is within ~3.5 km of the reference (SPEC §5.2).
      */
     public static LatLon decode(int dx, int dy, double refLat, double refLon) {
+        if (!Double.isFinite(refLat) || !Double.isFinite(refLon)) {
+            throw new IllegalArgumentException("reference coordinates must be finite");
+        }
         long baseLat = (long) Math.floor(refLat * 10);
         long baseLon = (long) Math.floor(refLon * 10);
         LatLon ref = new LatLon(refLat, refLon);
@@ -31,7 +34,9 @@ public final class Position {
         double bestDistance = Double.MAX_VALUE;
         for (int i = -1; i <= 1; i++) {
             for (int j = -1; j <= 1; j++) {
-                LatLon candidate = decodeInCell(dx, dy, (baseLat + i) / 10.0, (baseLon + j) / 10.0);
+                double cellLon = wrapLon((baseLon + j) / 10.0);
+                LatLon raw = decodeInCell(dx, dy, (baseLat + i) / 10.0, cellLon);
+                LatLon candidate = new LatLon(raw.lat, wrapLon(raw.lon));
                 double d = distanceMetres(ref, candidate);
                 if (d < bestDistance) {
                     bestDistance = d;
@@ -52,8 +57,14 @@ public final class Position {
     public static double distanceMetres(LatLon a, LatLon b) {
         double meanLat = Math.toRadians((a.lat + b.lat) / 2);
         double north = (b.lat - a.lat) * METRES_PER_DEGREE;
-        double east = (b.lon - a.lon) * METRES_PER_DEGREE * Math.cos(meanLat);
+        double dLon = wrapLon(b.lon - a.lon);
+        double east = dLon * METRES_PER_DEGREE * Math.cos(meanLat);
         return Math.hypot(north, east);
+    }
+
+    private static double wrapLon(double lon) {
+        double w = ((lon + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+        return w;
     }
 
     /** Initial bearing in degrees, 0 = north, clockwise. */

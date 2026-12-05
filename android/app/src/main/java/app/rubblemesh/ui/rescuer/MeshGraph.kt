@@ -79,10 +79,11 @@ data class MeshGraph(val self: NodeId, val nodes: List<GraphNode>, val edges: Li
             receivedFrom.values.forEach { add(self, it, null, true) }
             peers.filter { it.link == LinkState.CONNECTED }.forEach { add(self, it.nodeId, null, true) }
 
-            val byId = victims.associateBy { it.nodeId }
+            val activeVictims = victims.filter { it.isSos || it.mode != Mode.IDLE }
+            val byId = activeVictims.associateBy { it.nodeId }
             val rescuers = links.filter { it.fromMode == Mode.RESCUER }.map { it.from }.toSet() +
                 peers.filter { it.mode == Mode.RESCUER }.map { it.nodeId }
-            val ids = (listOf(self) + victims.map { it.nodeId } + edges.values.flatMap { listOf(it.a, it.b) }).distinct()
+            val ids = (listOf(self) + activeVictims.map { it.nodeId } + edges.values.flatMap { listOf(it.a, it.b) }).distinct()
             val nodes = ids.map { id ->
                 val v = byId[id]
                 val kind = when {

@@ -2,6 +2,7 @@ package app.rubblemesh.ui.rescuer
 
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -26,7 +27,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,36 +63,54 @@ import kotlin.math.roundToInt
  * source file. The bundle is kept only re-encrypted with the local key.
  */
 @Composable
-fun ImportKeysScreen(shortId: String, onDebug: () -> Unit, onBack: () -> Unit, onImport: (ByteArray) -> String?) {
+fun ImportKeysScreen(
+    shortId: String,
+    onDebug: () -> Unit,
+    onBack: () -> Unit,
+    onDone: () -> Unit,
+    onImport: suspend (ByteArray) -> String?,
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
     var imported by remember { mutableStateOf<Uri?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-        error = if (bytes == null) "Cannot read the file" else onImport(bytes)
-        if (error == null) imported = uri
+        busy = true
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            }
+            error = if (bytes == null) "Cannot read the file" else onImport(bytes)
+            if (error == null) imported = uri
+            busy = false
+        }
     }
 
-    ScreenScaffold("Rescuer keys", shortId, onBack = onBack, onDebug = onDebug) {
+    ScreenScaffold("Rescuer keys", shortId, onBack = if (imported == null) onBack else onDone, onDebug = onDebug) {
         val uri = imported
         if (uri == null) {
             Panel {
                 Step(1, "Copy rescuer_bundle.json to this phone's Download folder.")
                 Step(2, "Tap the button and pick it.")
             }
-            BigButton("Choose key bundle") { picker.launch(arrayOf("application/json", "application/octet-stream", "*/*")) }
+            BigButton(if (busy) "Importing…" else "Choose key bundle", enabled = !busy) {
+                picker.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+            }
             error?.let { Notice(it) }
         } else {
             Panel(stripe = Palette.Green) { Text("Keys imported", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
             Caption("Delete the source file now so the private keys are not left in Downloads.")
             BigButton("Delete source file") {
                 val deleted = runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
-                error = if (deleted) null else "Could not delete. Delete it in the Files app."
+                if (!deleted) {
+                    Toast.makeText(context, "Could not delete. Delete it in the Files app.", Toast.LENGTH_LONG).show()
+                }
                 imported = null
-                onBack()
+                onDone()
             }
-            BigButton("Keep it (not recommended)", ButtonKind.Secondary, onClick = onBack)
+            BigButton("Keep it (not recommended)", ButtonKind.Secondary, onClick = onDone)
         }
     }
 }
@@ -150,7 +173,7 @@ fun VictimListScreen(
         }
 
         val sos = ui.victims.filter { it.isSos }
-        val relays = ui.victims.filter { !it.isSos }
+        val relays = ui.victims.filter { !it.isSos && it.mode != Mode.IDLE }
         SectionTitle("Victims · ${sos.size}")
         if (sos.isEmpty()) Caption("No SOS received yet.", Modifier.padding(start = 4.dp))
         sos.forEach { VictimCard(it, onOpen, onDownloaded, onFind, onRing) }
@@ -302,7 +325,7 @@ private fun Fact(label: String, value: String) {
 
 private fun facts(v: VictimItem): String = listOfNotNull(
     v.floor?.let { "floor $it" },
-    v.dhDm.takeIf { it != 0 }?.let { "fell ${"%.1f".format(-it / 10.0)} m" },
+    v.dhDm.takeIf { it != 0 }?.let { if (it < 0) "fell ${"%.1f".format(-it / 10.0)} m" else "rose ${"%.1f".format(it / 10.0)} m" },
     v.distanceM?.let { "${it.roundToInt()} m ${compass(v.bearingDeg)}" },
     "${v.minutesSinceTrigger} min",
     "battery ${v.battery}%",

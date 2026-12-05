@@ -15,10 +15,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,8 +68,11 @@ fun MeshGraphScreen(
     onOpen: (NodeId) -> Unit,
 ) {
     var selected by remember { mutableStateOf<NodeId?>(null) }
-    val previous = remember { HashMap<NodeId, GraphPoint>() }
-    val points = remember(graph) { GraphLayout.relax(graph, previous).also { previous.clear(); previous.putAll(it) } }
+    var points by remember { mutableStateOf<Map<NodeId, GraphPoint>>(emptyMap()) }
+    LaunchedEffect(graph) {
+        val seed = points
+        points = withContext(Dispatchers.Default) { GraphLayout.relax(graph, seed) }
+    }
     val target = selected?.let(graph::node)
     val path = remember(graph, target) { target?.let { graph.path(it.id) } }
     val label = { n: GraphNode ->

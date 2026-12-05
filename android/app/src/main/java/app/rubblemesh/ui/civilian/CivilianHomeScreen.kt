@@ -170,14 +170,17 @@ private fun SosButton(onSos: () -> Unit) {
 
 @Composable
 private fun Sos(ui: CivilianUi, onCancel: () -> Unit, onRescued: () -> Unit) {
-    var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
-    val left = CANCEL_WINDOW_S - (now - ui.state.createdAt)
+    val startedAtMs = remember(ui.state.createdAt) { System.currentTimeMillis() }
+    var nowMs by remember(ui.state.createdAt) { mutableLongStateOf(startedAtMs) }
+    val anchorMs = maxOf(ui.state.createdAt * 1000L, startedAtMs - 1_000L)
+    val leftMs = CANCEL_WINDOW_S * 1000L - (nowMs - anchorMs)
+    val left = if (leftMs > 0L) ((leftMs + 999L) / 1000L).coerceAtMost(CANCEL_WINDOW_S.toLong()) else 0L
     LaunchedEffect(ui.state.createdAt) {
-        while (System.currentTimeMillis() / 1000 - ui.state.createdAt <= CANCEL_WINDOW_S) {
-            delay(250)
-            now = System.currentTimeMillis() / 1000
+        while (System.currentTimeMillis() - anchorMs < CANCEL_WINDOW_S * 1000L) {
+            delay(200)
+            nowMs = System.currentTimeMillis()
         }
-        now = System.currentTimeMillis() / 1000
+        nowMs = System.currentTimeMillis()
     }
     Hero(Icons.Outlined.Notifications, "SOS sent")
     if (left > 0) {

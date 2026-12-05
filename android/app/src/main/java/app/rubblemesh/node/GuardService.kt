@@ -1,5 +1,6 @@
 package app.rubblemesh.node
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -60,7 +61,7 @@ class GuardService : Service(), SensorEventListener {
     private val history = PressureHistory()
     private val shake = ShakeDetector()
     private var sensors: SensorManager? = null
-    private var countdown: Job? = null
+    private var countdownActive = false
 
     override fun onCreate() {
         super.onCreate()
@@ -85,6 +86,15 @@ class GuardService : Service(), SensorEventListener {
         when (intent?.action) {
             ACTION_OK -> cancelCountdown().also { EventLog.add("Guard: owner is OK") }
             ACTION_SOS_NOW -> fireSos()
+            ACTION_COUNTDOWN_EXPIRED -> if (countdownActive) {
+                EventLog.add("Guard: no answer in 60 s → SOS")
+                fireSos()
+            }
+            ACTION_MEASURE_HEIGHT -> {
+                val eventMs = intent.getLongExtra(EXTRA_EVENT_MS, 0L)
+                val eventAt = intent.getLongExtra(EXTRA_EVENT_AT, 0L)
+                if (eventMs > 0L) finishHeightMeasurement(eventMs, eventAt)
+            }
             ACTION_TURN_OFF -> {
                 graph.settings.setGuard(false)
                 stopSelf()
@@ -123,32 +133,46 @@ class GuardService : Service(), SensorEventListener {
     }
 
     /** dh needs a minute of pressure after the event, plus one batching interval for the last samples to arrive. */
-    private fun measureHeight(eventMs: Long, eventAt: Long) = scope.launch {
-        delay(eventMs + HeightChange.AFTER_TO_MS + PRESSURE_LATENCY_US / 1000 + 2_000 - SystemClock.elapsedRealtime())
+    private fun measureHeight(eventMs: Long, eventAt: Long) {
+        val triggerAt = eventMs + HeightChange.AFTER_TO_MS + PRESSURE_LATENCY_US / 1000 + 2_000
+        val intent = Intent(this, GuardService::class.java)
+            .setAction(ACTION_MEASURE_HEIGHT)
+            .putExtra(EXTRA_EVENT_MS, eventMs)
+            .putExtra(EXTRA_EVENT_AT, eventAt)
+        val pi = PendingIntent.getService(
+            this, ACTION_MEASURE_HEIGHT.hashCode(), intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        scheduleWakeup(triggerAt, pi)
+    }
+
+    private fun finishHeightMeasurement(eventMs: Long, eventAt: Long) {
         val dh = HeightChange.decimetres(history.snapshot(), eventMs)
         if (dh == null) EventLog.add("Guard: not enough pressure history for dh") else graph.modeController.onHeightChange(dh, eventAt)
     }
 
     private fun startCountdown() {
-        if (countdown?.isActive == true) return
+        if (countdownActive) return
+        countdownActive = true
         graph.guardStatus.update { it.copy(countdownEndsAtMs = System.currentTimeMillis() + COUNTDOWN_MS) }
         Alerts.show(
             this, Alerts.GUARD_COUNTDOWN_ID, "Strong shaking detected", "SOS in 60 s unless you tap I'm OK",
             PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE),
             listOf(Alerts.Action("I'm OK", serviceIntent(ACTION_OK)), Alerts.Action("SOS now", serviceIntent(ACTION_SOS_NOW))),
         )
-        countdown = scope.launch {
-            delay(COUNTDOWN_MS)
-            EventLog.add("Guard: no answer in 60 s → SOS")
-            fireSos()
-        }
+        scheduleWakeup(SystemClock.elapsedRealtime() + COUNTDOWN_MS, serviceIntent(ACTION_COUNTDOWN_EXPIRED))
     }
 
     private fun cancelCountdown() {
-        countdown?.cancel()
-        countdown = null
+        countdownActive = false
+        getSystemService(AlarmManager::class.java)?.cancel(serviceIntent(ACTION_COUNTDOWN_EXPIRED))
         graph.guardStatus.update { it.copy(countdownEndsAtMs = null) }
         Alerts.cancel(this, Alerts.GUARD_COUNTDOWN_ID)
+    }
+
+    private fun scheduleWakeup(triggerAtElapsedMs: Long, pi: PendingIntent) {
+        val am = getSystemService(AlarmManager::class.java) ?: return
+        runCatching { am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsedMs, pi) }
     }
 
     private fun fireSos() {
@@ -190,6 +214,10 @@ class GuardService : Service(), SensorEventListener {
     companion object {
         const val ACTION_OK = "app.rubblemesh.guard.OK"
         const val ACTION_SOS_NOW = "app.rubblemesh.guard.SOS_NOW"
+        private const val ACTION_COUNTDOWN_EXPIRED = "app.rubblemesh.guard.COUNTDOWN_EXPIRED"
+        private const val ACTION_MEASURE_HEIGHT = "app.rubblemesh.guard.MEASURE_HEIGHT"
+        private const val EXTRA_EVENT_MS = "event_ms"
+        private const val EXTRA_EVENT_AT = "event_at"
         private const val ACTION_TURN_OFF = "app.rubblemesh.guard.TURN_OFF"
         private const val CHANNEL_ID = "guard"
         private const val NOTIFICATION_ID = 2

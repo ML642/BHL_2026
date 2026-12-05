@@ -25,8 +25,8 @@ class AppSettings(context: Context) {
     val demoTopology: StateFlow<Boolean> = _demoTopology.asStateFlow()
 
     private val _linkAllowList = MutableStateFlow(effectiveAllowList())
-    /** What the mesh obeys: empty (everyone) unless the demo topology is on. */
-    val linkAllowList: StateFlow<Set<NodeId>> = _linkAllowList.asStateFlow()
+    /** What the mesh obeys: null (everyone) unless the demo topology is on; empty set blocks everyone. */
+    val linkAllowList: StateFlow<Set<NodeId>?> = _linkAllowList.asStateFlow()
 
     private val _autoRelay = MutableStateFlow(prefs.getBoolean(KEY_AUTO_RELAY, true))
     /** S1: while IDLE, switch to RELAY by itself when an SOS beacon is heard nearby (SPEC §15.4). On by default. */
@@ -92,7 +92,7 @@ class AppSettings(context: Context) {
         _linkAllowList.value = effectiveAllowList()
     }
 
-    private fun effectiveAllowList(): Set<NodeId> = if (_demoTopology.value) _allowList.value else emptySet()
+    private fun effectiveAllowList(): Set<NodeId>? = if (_demoTopology.value) _allowList.value else null
 
     /** "172.20.10.4:8080" → "http://172.20.10.4:8080"; trailing slashes removed. */
     private fun normalizeUrl(value: String): String {

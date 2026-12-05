@@ -1,5 +1,6 @@
 package app.rubblemesh.ui
 
+import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -7,8 +8,13 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.rubblemesh.RubbleMeshApp
 import app.rubblemesh.data.Role
+import app.rubblemesh.node.GuardService
+import app.rubblemesh.ui.civilian.CivilianHomeScreen
+import app.rubblemesh.ui.civilian.CivilianUi
 import app.rubblemesh.ui.components.RubbleMeshTheme
 
 class MainActivity : ComponentActivity() {
@@ -19,6 +25,11 @@ class MainActivity : ComponentActivity() {
         graph.actions.resumeIfNeeded(this)
         if (savedInstanceState == null) handle(intent)
         setContent { RubbleMeshTheme { AppRoot(graph) } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        RubbleMeshApp.graph.autoRelay.refresh()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -40,19 +51,54 @@ class MainActivity : ComponentActivity() {
 
 /**
  * Opened by the Quick Settings tile (SPEC §15.2): shows over the lock screen and triggers SOS at once,
- * then shows the normal home screen with the 5-s cancel.
+ * then shows only the civilian SOS/cancel screen so no private profile or rescuer data is exposed while locked.
  */
 class SosActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val graph = RubbleMeshApp.graph
+        if (graph.settings.role.value == Role.RESCUER) {
+            // Never expose RescuerHome / decrypted victim profiles over the lock screen.
+            val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+            if (!locked) startActivity(Intent(this, MainActivity::class.java))
+            finish()
+            return
+        }
         showOverLockScreen()
         enableEdgeToEdge()
-        val graph = RubbleMeshApp.graph
-        if (savedInstanceState == null && graph.settings.role.value != Role.RESCUER) {
-            if (graph.settings.role.value == null) graph.settings.setRole(Role.CIVILIAN)
-            graph.actions.triggerSos(this)
+        if (savedInstanceState == null) triggerSos()
+        setContent {
+            RubbleMeshTheme {
+                val own by graph.ownState.state.collectAsStateWithLifecycle()
+                val peers by graph.meshPeers.collectAsStateWithLifecycle()
+                val records by graph.store.records.collectAsStateWithLifecycle()
+                val profile by graph.profiles.profile.collectAsStateWithLifecycle()
+                val guard by graph.guardStatus.collectAsStateWithLifecycle()
+                CivilianHomeScreen(
+                    CivilianUi(own, peers, records.count { it.record.isSos }, profile != null, guard.countdownEndsAtMs),
+                    graph.self.shortId,
+                    onDebug = {},
+                    onSettings = {},
+                    onSos = { graph.actions.triggerSos(this) },
+                    onCancelSos = { graph.actions.cancelSos(this) },
+                    onRelay = { graph.actions.startRelay(this) },
+                    onRescued = { graph.actions.rescued(this) },
+                    onGuardOk = { GuardService.send(this, GuardService.ACTION_OK) },
+                )
+            }
         }
-        setContent { RubbleMeshTheme { AppRoot(graph) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        triggerSos()
+    }
+
+    private fun triggerSos() {
+        val graph = RubbleMeshApp.graph
+        if (graph.settings.role.value == Role.RESCUER) return
+        if (graph.settings.role.value == null) graph.settings.setRole(Role.CIVILIAN)
+        graph.actions.triggerSos(this)
     }
 
     private fun showOverLockScreen() {

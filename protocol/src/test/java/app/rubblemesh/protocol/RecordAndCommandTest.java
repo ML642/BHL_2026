@@ -127,4 +127,29 @@ class RecordAndCommandTest {
         tampered[9] = 2; // DOWNLOADED -> RING
         assertFalse(Command.decode(tampered).isValid(commandKey, commandKey.rawPublicKey()));
     }
+
+    @Test
+    void recordWithTamperedBeaconFlagsOrBatteryFailsValidation() {
+        Beacon fullBattery = Fixtures.sampleBeacon(nodeId).toBuilder().battery(100).build();
+        NodeRecord unsigned = NodeRecord.unsigned(1_764_939_512_345L, 1_764_939_000L,
+                fullBattery, nodeKey.rawPublicKey(), new byte[0]);
+        byte[] bytes = unsigned.withSignature(nodeKey.sign(unsigned.signedBytes())).encode();
+
+        byte[] tamperedFlags = bytes.clone();
+        tamperedFlags[23 + 26] ^= (byte) 0x80; // reserved flag bit in embedded beacon
+        assertFalse(NodeRecord.decode(tamperedFlags).isValid(nodeKey));
+
+        byte[] tamperedBattery = bytes.clone();
+        tamperedBattery[23 + 10] = (byte) 0xFF; // battery > 100 in embedded beacon
+        assertFalse(NodeRecord.decode(tamperedBattery).isValid(nodeKey));
+    }
+
+    @Test
+    void decodersRejectNullAndOverflowingSlice() {
+        assertThrows(MalformedException.class, () -> NodeRecord.decode(null));
+        assertThrows(MalformedException.class, () -> Command.decode(null));
+        assertThrows(MalformedException.class, () -> ProfileV1.decode(null));
+        assertThrows(MalformedException.class, () -> GossipFrame.decode(null));
+        assertThrows(MalformedException.class, () -> new LeReader(new byte[4], Integer.MAX_VALUE - 1, 2));
+    }
 }

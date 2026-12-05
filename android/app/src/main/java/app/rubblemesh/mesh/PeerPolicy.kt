@@ -28,7 +28,8 @@ class PeerPolicy(
     fun retryDelay(failures: Int): Long =
         if (failures <= 0) retryStepMs else minOf(retryStepMs * failures, retryCapMs)
 
-    fun allows(allowList: Set<NodeId>, peer: NodeId): Boolean = allowList.isEmpty() || peer in allowList
+    /** Null allow-list means unrestricted (demo topology off); non-null allows only listed peers (empty = none). */
+    fun allows(allowList: Set<NodeId>?, peer: NodeId): Boolean = allowList == null || peer in allowList
 
     /** @return why an incoming connection must be rejected, or null to accept it. */
     fun incomingRejectReason(allowed: Boolean, alreadyLinked: Boolean, activeLinks: Int): String? = when {

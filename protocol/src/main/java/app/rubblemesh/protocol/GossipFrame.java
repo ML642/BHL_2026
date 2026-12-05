@@ -21,6 +21,7 @@ public abstract class GossipFrame {
     public abstract byte[] encode();
 
     public static GossipFrame decode(byte[] bytes) {
+        if (bytes == null) throw new MalformedException("null frame");
         if (bytes.length > Protocol.MAX_FRAME_BYTES) throw new MalformedException("frame too long");
         LeReader r = new LeReader(bytes);
         int type = r.u8();
@@ -120,6 +121,7 @@ public abstract class GossipFrame {
             for (InventoryEntry e : records) w.bytes(e.nodeId.toBytes()).i64(e.version);
             w.u16(commands.size());
             for (CommandId id : commands) w.bytes(id.toBytes());
+            if (w.size() > Protocol.MAX_FRAME_BYTES) throw new IllegalStateException("inventory frame too long");
             return w.toByteArray();
         }
 

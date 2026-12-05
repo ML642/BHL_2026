@@ -26,7 +26,10 @@ public final class Priority {
 
     /** Adds one point per hour since the trigger (capped at 72) and 2 points for a low battery. */
     public static int score(int base, long createdAtSeconds, long nowSeconds, int battery) {
-        long hours = Math.max(0, (nowSeconds - createdAtSeconds) / 3600);
+        if (createdAtSeconds == 0) return 0;
+        long elapsed = (createdAtSeconds < 0 && nowSeconds > Long.MAX_VALUE + createdAtSeconds)
+                ? Long.MAX_VALUE : nowSeconds - createdAtSeconds;
+        long hours = Math.max(0, elapsed / 3600);
         int score = base + (int) Math.min(MAX_HOURS, hours);
         if (battery < LOW_BATTERY) score += 2;
         return score;

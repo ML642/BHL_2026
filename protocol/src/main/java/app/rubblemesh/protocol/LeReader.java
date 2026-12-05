@@ -10,11 +10,13 @@ public final class LeReader {
     private int pos;
 
     public LeReader(byte[] buf) {
-        this(buf, 0, buf.length);
+        this(buf, 0, buf == null ? -1 : buf.length);
     }
 
     public LeReader(byte[] buf, int offset, int length) {
-        if (offset < 0 || length < 0 || offset + length > buf.length) throw new MalformedException("bad slice");
+        if (buf == null || offset < 0 || length < 0 || offset > buf.length || length > buf.length - offset) {
+            throw new MalformedException("bad slice");
+        }
         this.buf = buf;
         this.pos = offset;
         this.end = offset + length;

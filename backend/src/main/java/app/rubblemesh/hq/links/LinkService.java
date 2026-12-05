@@ -22,18 +22,22 @@ public class LinkService {
     }
 
     /** @return the number of well-formed links, whether or not they changed anything. */
-    public synchronized int sync(List<MeshLink> links) {
+    public int sync(List<MeshLink> links) {
         if (links == null) return 0;
         int accepted = 0;
-        for (MeshLink raw : links) {
-            MeshLink link = sanitize(raw);
-            if (link == null) continue;
-            accepted++;
-            Optional<MeshLink> existing = repository.find(link.from(), link.to());
-            if (existing.isPresent() && existing.get().observedAt() >= link.observedAt()) continue;
-            repository.save(link);
-            hub.publishLink(link);
+        java.util.List<MeshLink> published = new java.util.ArrayList<>();
+        synchronized (this) {
+            for (MeshLink raw : links) {
+                MeshLink link = sanitize(raw);
+                if (link == null) continue;
+                accepted++;
+                Optional<MeshLink> existing = repository.find(link.from(), link.to());
+                if (existing.isPresent() && existing.get().observedAt() >= link.observedAt()) continue;
+                repository.save(link);
+                published.add(link);
+            }
         }
+        published.forEach(hub::publishLink);
         return accepted;
     }
 

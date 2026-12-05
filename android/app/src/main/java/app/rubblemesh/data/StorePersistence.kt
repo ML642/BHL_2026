@@ -41,12 +41,13 @@ class FileStorePersistence(dir: File) : StorePersistence {
         records.forEach { w.u16(it.bytes.size).bytes(it.bytes); writeMeta(w, it.receivedAt, it.receivedFrom) }
         w.u16(commands.size)
         commands.forEach { w.bytes(it.bytes, Command.SIZE); writeMeta(w, it.receivedAt, it.receivedFrom) }
-        val out = file.startWrite()
+        var out: java.io.FileOutputStream? = null
         try {
+            out = file.startWrite()
             out.write(w.toByteArray())
             file.finishWrite(out)
         } catch (e: IOException) {
-            file.failWrite(out)
+            out?.let(file::failWrite)
         }
     }
 

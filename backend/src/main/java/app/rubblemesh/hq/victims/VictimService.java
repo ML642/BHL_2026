@@ -27,34 +27,42 @@ public class VictimService {
     }
 
     /** @return the number of reports accepted (well-formed), whether or not they changed anything. */
-    public synchronized int sync(List<VictimReport> reports) {
+    public int sync(List<VictimReport> reports) {
         int accepted = 0;
-        for (VictimReport raw : reports) {
-            VictimReport report = sanitize(raw);
-            if (report == null) continue;
-            accepted++;
-            long now = now();
-            Optional<Victim> existing = repository.find(report.nodeId());
-            // createdAt = 0: the node left SOS (cancelled or rescued). It updates a known victim, never adds one.
-            if (existing.isEmpty() && report.createdAt() == 0) continue;
-            Victim next = existing.map(v -> v.merge(report, now)).orElseGet(() -> Victim.detected(report, now));
-            if (existing.isPresent() && next == existing.get()) continue;
-            repository.save(next);
-            hub.publishVictim(view(next));
+        java.util.List<VictimView> published = new java.util.ArrayList<>();
+        synchronized (this) {
+            for (VictimReport raw : reports) {
+                VictimReport report = sanitize(raw);
+                if (report == null) continue;
+                accepted++;
+                long now = now();
+                Optional<Victim> existing = repository.find(report.nodeId());
+                // createdAt = 0: the node left SOS (cancelled or rescued). It updates a known victim, never adds one.
+                if (existing.isEmpty() && report.createdAt() == 0) continue;
+                Victim next = existing.map(v -> v.merge(report, now)).orElseGet(() -> Victim.detected(report, now));
+                if (existing.isPresent() && next == existing.get()) continue;
+                repository.save(next);
+                published.add(view(next));
+            }
         }
+        published.forEach(hub::publishVictim);
         return accepted;
     }
 
-    public synchronized StatusChange changeStatus(String nodeId, Status next) {
-        Optional<Victim> existing = repository.find(nodeId);
-        if (existing.isEmpty()) return StatusChange.NOT_FOUND;
-        Victim victim = existing.get();
-        if (!victim.status().canMoveTo(next)) return StatusChange.BACKWARDS;
-        if (victim.status() != next) {
-            Victim updated = victim.withStatus(next, now());
-            repository.save(updated);
-            hub.publishVictim(view(updated));
+    public StatusChange changeStatus(String nodeId, Status next) {
+        VictimView published = null;
+        synchronized (this) {
+            Optional<Victim> existing = repository.find(nodeId);
+            if (existing.isEmpty()) return StatusChange.NOT_FOUND;
+            Victim victim = existing.get();
+            if (!victim.status().canMoveTo(next)) return StatusChange.BACKWARDS;
+            if (victim.status() != next) {
+                Victim updated = victim.withStatus(next, now());
+                repository.save(updated);
+                published = view(updated);
+            }
         }
+        if (published != null) hub.publishVictim(published);
         return StatusChange.OK;
     }
 

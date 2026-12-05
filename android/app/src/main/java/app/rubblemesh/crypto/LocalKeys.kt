@@ -39,9 +39,9 @@ class LocalKeys(context: Context) {
         try {
             out.write(aead.encrypt(plaintext, name.toByteArray()))
             file.finishWrite(out)
-        } catch (e: IOException) {
+        } catch (t: Throwable) {
             file.failWrite(out)
-            throw e
+            throw t
         }
     }
 
