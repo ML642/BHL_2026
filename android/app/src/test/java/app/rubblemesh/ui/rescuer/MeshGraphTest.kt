@@ -127,11 +127,25 @@ class MeshGraphTest {
         assertTrue(heard(-61).layoutKey != heard(-85).layoutKey)
     }
 
-    private fun item(id: NodeId, sos: Boolean = false, name: String? = null) = VictimItem(
+    @Test
+    fun retiredIdleNodeIsOmittedEvenWhenReferencedByStaleLinks() {
+        val retired = item(stranger, sos = false, mode = Mode.IDLE)
+        val g = MeshGraph.build(
+            you,
+            listOf(item(victimD, sos = true), retired),
+            listOf(MeshLink(you, stranger, -65, 100, Mode.RESCUER), MeshLink(victimD, stranger, -70, 100, Mode.SOS)),
+            receivedFrom = mapOf(stranger to relayB),
+            peers = emptyList(),
+        )
+        assertNull("retired IDLE node must not linger as a relay", g.node(stranger))
+        assertTrue(g.edges.none { it.a == stranger || it.b == stranger })
+    }
+
+    private fun item(id: NodeId, sos: Boolean = false, name: String? = null, mode: Mode = if (sos) Mode.SOS else Mode.RELAY) = VictimItem(
         nodeId = id, createdAt = if (sos) 1 else 0, recordVersion = 1, isSos = sos, score = 0, basePriority = 0,
         tags = emptyList(), profile = name?.let { ProfileV1.builder().displayName(it).build() }, hasProfile = name != null,
         floor = null, dhDm = 0, position = null, accuracyM = null, distanceM = null, bearingDeg = null, battery = 50,
-        mode = if (sos) Mode.SOS else Mode.RELAY, minutesSinceTrigger = 0, via = null, downloaded = false, lastRssi = null,
+        mode = mode, minutesSinceTrigger = 0, via = null, downloaded = false, lastRssi = null,
         autoRelay = false, observedAt = 0,
     )
 }

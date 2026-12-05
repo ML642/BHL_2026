@@ -77,6 +77,8 @@ class NearbyTransport(
     private val client: ConnectionsClient = Nearby.getConnectionsClient(context.applicationContext)
     private var running = false
     private var mode = Mode.RELAY
+    private var advRetryPosted = false
+    private var discRetryPosted = false
     private val peers = mutableMapOf<NodeId, Peer>()
     private val endpointToNode = mutableMapOf<String, NodeId>()
 
@@ -93,9 +95,7 @@ class NearbyTransport(
         this.mode = mode
         log("mesh start as ${self.shortId} (${mode.name})")
         startAdvertising()
-        val discovery = DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
-        client.startDiscovery(Protocol.SERVICE_ID, discoveryCallback, discovery)
-            .addOnFailureListener { logFailure("startDiscovery", it) }
+        startDiscovery()
         publish()
     }
 
@@ -114,12 +114,32 @@ class NearbyTransport(
         val info = EndpointInfo(self, mode).encode()
         val advertising = AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
         client.startAdvertising(info, Protocol.SERVICE_ID, lifecycleCallback, advertising)
-            .addOnFailureListener { logFailure("startAdvertising", it) }
+            .addOnFailureListener { e ->
+                logFailure("startAdvertising", e)
+                if (running && statusCode(e) !in IGNORABLE_STATUS && !advRetryPosted) {
+                    advRetryPosted = true
+                    main.postDelayed({ advRetryPosted = false; if (running) startAdvertising() }, RADIO_RETRY_MS)
+                }
+            }
+    }
+
+    private fun startDiscovery() {
+        val discovery = DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
+        client.startDiscovery(Protocol.SERVICE_ID, discoveryCallback, discovery)
+            .addOnFailureListener { e ->
+                logFailure("startDiscovery", e)
+                if (running && statusCode(e) !in IGNORABLE_STATUS && !discRetryPosted) {
+                    discRetryPosted = true
+                    main.postDelayed({ discRetryPosted = false; if (running) startDiscovery() }, RADIO_RETRY_MS)
+                }
+            }
     }
 
     fun stop() {
         if (!running) return
         running = false
+        advRetryPosted = false
+        discRetryPosted = false
         main.removeCallbacksAndMessages(null)
         client.stopAdvertising()
         client.stopDiscovery()
@@ -219,8 +239,14 @@ class NearbyTransport(
         log("→ request ${peer.nodeId.shortId}" + if (fallback) " (fallback)" else "")
         client.requestConnection(EndpointInfo(self, mode).encode(), endpointId, lifecycleCallback)
             .addOnFailureListener { e ->
-                if (statusCode(e) == ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) return@addOnFailureListener
-                logFailure("requestConnection ${peer.nodeId.shortId}", e)
+                if (statusCode(e) == ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) {
+                    // Nearby still holds a stale link for this endpoint while our bookkeeping does not: reset it now
+                    // instead of letting the peer sit in CONNECTING for 30 s.
+                    log("✗ requestConnection ${peer.nodeId.shortId}: already connected, resetting")
+                    client.disconnectFromEndpoint(endpointId)
+                } else {
+                    logFailure("requestConnection ${peer.nodeId.shortId}", e)
+                }
                 if (peer.link == LinkState.CONNECTING && peer.linkEndpointId == endpointId) endLink(peer, failed = true)
             }
         publish()
@@ -238,6 +264,9 @@ class NearbyTransport(
             val peer = peers.getOrPut(node) { Peer(node).apply { seenSince = now() } }
             peer.mode = endpoint.mode
             if (info.isIncomingConnection) {
+                if (allowed(node) && peer.link == LinkState.NONE && activeLinkCount() >= policy.maxLinks) {
+                    rotateFor(node)
+                }
                 val reason = policy.incomingRejectReason(allowed(node), peer.link != LinkState.NONE, activeLinkCount())
                 if (reason != null) {
                     log("✗ reject ${node.shortId}: $reason")
@@ -257,7 +286,10 @@ class NearbyTransport(
             }
             // Accept at once: the peer may send data before our onConnectionResult runs (SPEC §9.5).
             client.acceptConnection(endpointId, payloadCallback)
-                .addOnFailureListener { logFailure("acceptConnection ${node.shortId}", it) }
+                .addOnFailureListener { e ->
+                    logFailure("acceptConnection ${node.shortId}", e)
+                    if (peer.link == LinkState.CONNECTING && peer.linkEndpointId == endpointId) endLink(peer, failed = true)
+                }
             publish()
         }
 
@@ -347,7 +379,9 @@ class NearbyTransport(
         if (peer.link == LinkState.CONNECTED) listener.onLinkDown(peer.nodeId)
         peer.link = LinkState.NONE
         peer.linkEndpointId = null
+        peer.earlyFrames.clear()
         peer.retryAt = now() + policy.retryDelay(0)
+        peer.seenSince = now()
         forgetIfIdle(peer)
     }
 
@@ -389,6 +423,7 @@ class NearbyTransport(
     private companion object {
         const val CONNECT_TIMEOUT_MS = 30_000L
         const val ROTATE_RECHECK_MS = 30_000L
+        const val RADIO_RETRY_MS = 5_000L
 
         val IGNORABLE_STATUS = setOf(
             ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING,

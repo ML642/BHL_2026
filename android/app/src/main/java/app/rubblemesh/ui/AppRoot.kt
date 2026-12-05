@@ -327,7 +327,10 @@ private fun rememberMeshGraph(graph: AppGraph): MeshGraph {
     val allowList by graph.settings.linkAllowList.collectAsStateWithLifecycle()
     return remember(victims, records, sightings, peers, allowList) {
         val links = MeshLinks.collect(records, sightings, graph.self, SystemClock.elapsedRealtime(), allowList)
-        val receivedFrom = records.mapNotNull { r -> r.receivedFrom?.let { r.record.nodeId to it } }.toMap()
+        val receivedFrom = records
+            .filter { it.record.isSos || it.record.beacon.mode != Mode.IDLE }
+            .mapNotNull { r -> r.receivedFrom?.let { r.record.nodeId to it } }
+            .toMap()
         MeshGraph.build(graph.self, victims, links, receivedFrom, peers)
     }
 }

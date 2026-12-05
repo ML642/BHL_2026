@@ -88,16 +88,23 @@ data class MeshGraph(
             receivedFrom: Map<NodeId, NodeId>,
             peers: List<PeerView>,
         ): MeshGraph {
+            val connectedPeers = peers.filter { it.link == LinkState.CONNECTED }.map { it.nodeId }.toSet()
+            val retired = victims
+                .filter { !it.isSos && it.mode == Mode.IDLE && it.nodeId !in connectedPeers && it.nodeId != self }
+                .map { it.nodeId }
+                .toSet()
+            val activeReceivedFrom = receivedFrom.filter { (owner, via) -> owner !in retired && via !in retired }
+
             val edges = LinkedHashMap<Pair<NodeId, NodeId>, GraphEdge>()
             fun add(a: NodeId, b: NodeId, rssi: Int?, mesh: Boolean) {
-                if (a == b) return
+                if (a == b || a in retired || b in retired) return
                 val key = if (a < b) a to b else b to a
                 val old = edges[key]
                 val best = listOfNotNull(old?.rssi, rssi).maxOrNull()
                 edges[key] = GraphEdge(key.first, key.second, best, mesh || old?.meshLink == true)
             }
             links.forEach { add(it.from, it.to, it.rssi, false) }
-            receivedFrom.values.forEach { add(self, it, null, true) }
+            activeReceivedFrom.values.forEach { add(self, it, null, true) }
             peers.filter { it.link == LinkState.CONNECTED }.forEach { add(self, it.nodeId, null, true) }
 
             val activeVictims = victims.filter { it.isSos || it.mode != Mode.IDLE }
@@ -116,7 +123,7 @@ data class MeshGraph(
                 }
                 GraphNode(id, kind, v?.profile?.displayName?.trim()?.takeIf { it.isNotEmpty() }, v?.downloaded == true)
             }
-            return MeshGraph(self, nodes, edges.values.toList(), receivedFrom)
+            return MeshGraph(self, nodes, edges.values.toList(), activeReceivedFrom)
         }
     }
 }

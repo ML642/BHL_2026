@@ -263,17 +263,19 @@ class NodeService : Service() {
         }
     }
 
-    /** Bluetooth switched back on after SOS: restart beacon and scan now instead of waiting for a mode change. */
+    /** Bluetooth switched back on after SOS: restart beacon, scan and mesh instead of waiting for a mode change. */
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
                 BluetoothAdapter.STATE_OFF -> {
                     scanner.onBluetoothOff()
                     advertiser.stop()
+                    if (transport.isRunning) transport.stop()
                 }
-                BluetoothAdapter.STATE_ON -> if (plan != null) {
+                BluetoothAdapter.STATE_ON -> plan?.let { active ->
                     scanner.retry()
                     updateBeacon(graph.ownState.state.value, battery.value, graph.store.dataHashHex.value)
+                    if (active.mesh && !transport.isRunning) transport.start(graph.modeController.mode)
                 }
             }
         }

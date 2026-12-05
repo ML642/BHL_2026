@@ -50,6 +50,7 @@ class AutoRelay(
     private val log: (String) -> Unit,
 ) {
     private var registered = false
+    private var snoozeLoggedUntilMs = 0L
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -93,7 +94,16 @@ class AutoRelay(
     fun onSosHeard(context: Context, from: NodeId) {
         val state = own.value
         if (state.mode != Mode.IDLE || settings.role.value != Role.CIVILIAN || !settings.autoRelay.value) return
-        if (System.currentTimeMillis() < settings.autoRelaySnoozedUntilMs) return
+        val now = System.currentTimeMillis()
+        val snoozedUntil = settings.autoRelaySnoozedUntilMs
+        if (now < snoozedUntil) {
+            if (snoozeLoggedUntilMs != snoozedUntil) {
+                snoozeLoggedUntilMs = snoozedUntil
+                val mins = ((snoozedUntil - now) / 60_000L).coerceAtLeast(1L)
+                log("auto-relay snoozed ($mins min left; toggle in Settings to clear)")
+            }
+            return
+        }
         log("SOS from ${from.shortId} heard while idle → auto-relay")
         RubbleMeshApp.graph.actions.startAutoRelay(context)
     }
