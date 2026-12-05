@@ -1,0 +1,371 @@
+package app.rubblemesh.mesh
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import app.rubblemesh.protocol.EndpointInfo
+import app.rubblemesh.protocol.Mode
+import app.rubblemesh.protocol.NodeId
+import app.rubblemesh.protocol.Protocol
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.nearby.Nearby
+import com.google.android.gms.nearby.connection.AdvertisingOptions
+import com.google.android.gms.nearby.connection.ConnectionInfo
+import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+import com.google.android.gms.nearby.connection.ConnectionResolution
+import com.google.android.gms.nearby.connection.ConnectionsClient
+import com.google.android.gms.nearby.connection.ConnectionsStatusCodes
+import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
+import com.google.android.gms.nearby.connection.DiscoveryOptions
+import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback
+import com.google.android.gms.nearby.connection.Payload
+import com.google.android.gms.nearby.connection.PayloadCallback
+import com.google.android.gms.nearby.connection.PayloadTransferUpdate
+import com.google.android.gms.nearby.connection.Strategy
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class LinkState { NONE, CONNECTING, CONNECTED }
+
+data class PeerView(
+    val nodeId: NodeId,
+    val mode: Mode?,
+    val inRange: Boolean,
+    val link: LinkState,
+    val allowed: Boolean,
+)
+
+/**
+ * Nearby Connections adapter for the gossip layer (SPEC §9), grown from the field-tested spike-mesh `MeshNode`.
+ *
+ * - Advertises and discovers at once with [Strategy.P2P_CLUSTER]; endpointInfo is the 10-byte [EndpointInfo].
+ * - Peers are keyed by [NodeId], never by endpointId: one phone can show up under several endpointIds.
+ * - Connection rules come from [PeerPolicy]: tie-break, 20 s fallback, backoff, at most 3 links, allow-list.
+ * - Frames that arrive before our own onConnectionResult are buffered, not dropped (SPEC §9.5).
+ * - Links stay open after the initial sync (SPEC D13); [LinkListener] gets link up/down and every frame.
+ *
+ * Every Nearby callback and Task listener runs on the main thread, and so does all state here.
+ */
+class NearbyTransport(
+    context: Context,
+    private val self: NodeId,
+    private val listener: LinkListener,
+    private val allowList: StateFlow<Set<NodeId>>,
+    private val policy: PeerPolicy,
+    /** Latest BLE dataHash heard from a peer, used to decide whether rotating a link is worth it. */
+    private val peerHash: (NodeId) -> String?,
+    private val myHash: () -> String,
+    private val log: (String) -> Unit,
+) {
+    private class Peer(val nodeId: NodeId) {
+        var discoveredEndpointId: String? = null
+        var mode: Mode? = null
+        var linkEndpointId: String? = null
+        var link = LinkState.NONE
+        var seenSince = 0L
+        var linkStartedAt = 0L
+        var lastActivityAt = 0L
+        var failures = 0
+        var retryAt = 0L
+        var rotateCheckPending = false
+        val earlyFrames = ArrayList<ByteArray>()
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val client: ConnectionsClient = Nearby.getConnectionsClient(context.applicationContext)
+    private var running = false
+    private var mode = Mode.RELAY
+    private val peers = mutableMapOf<NodeId, Peer>()
+    private val endpointToNode = mutableMapOf<String, NodeId>()
+
+    private val _peers = MutableStateFlow<List<PeerView>>(emptyList())
+    val peerViews: StateFlow<List<PeerView>> = _peers.asStateFlow()
+
+    val isRunning: Boolean get() = running
+
+    // ---------------------------------------------------------------- lifecycle
+
+    fun start(mode: Mode) {
+        if (running) return
+        running = true
+        this.mode = mode
+        log("mesh start as ${self.shortId} (${mode.name})")
+        val info = EndpointInfo(self, mode).encode()
+        val advertising = AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
+        client.startAdvertising(info, Protocol.SERVICE_ID, lifecycleCallback, advertising)
+            .addOnFailureListener { logFailure("startAdvertising", it) }
+        val discovery = DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
+        client.startDiscovery(Protocol.SERVICE_ID, discoveryCallback, discovery)
+            .addOnFailureListener { logFailure("startDiscovery", it) }
+        publish()
+    }
+
+    fun stop() {
+        if (!running) return
+        running = false
+        main.removeCallbacksAndMessages(null)
+        client.stopAdvertising()
+        client.stopDiscovery()
+        client.stopAllEndpoints()
+        peers.values.filter { it.link == LinkState.CONNECTED }.forEach { listener.onLinkDown(it.nodeId) }
+        peers.clear()
+        endpointToNode.clear()
+        log("mesh stopped")
+        publish()
+    }
+
+    /** Drops links to peers that are no longer allowed, then tries to fill free slots. */
+    fun onAllowListChanged() {
+        peers.values.filter { it.link != LinkState.NONE && !allowed(it.nodeId) }.forEach {
+            log("drop ${it.nodeId.shortId}: not on allow-list")
+            disconnect(it)
+        }
+        evaluateAll()
+        publish()
+    }
+
+    // ---------------------------------------------------------------- discovery
+
+    private val discoveryCallback = object : EndpointDiscoveryCallback() {
+        override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
+            if (!running || info.serviceId != Protocol.SERVICE_ID) return
+            val endpoint = EndpointInfo.decodeOrNull(info.endpointInfo) ?: return
+            if (endpoint.nodeId == self) return
+            endpointToNode[endpointId] = endpoint.nodeId
+            val peer = peers.getOrPut(endpoint.nodeId) { Peer(endpoint.nodeId) }
+            if (peer.discoveredEndpointId == null) peer.seenSince = now()
+            peer.discoveredEndpointId = endpointId
+            peer.mode = endpoint.mode
+            log("found ${endpoint.nodeId.shortId} (${endpoint.mode.name.lowercase()})")
+            evaluate(endpoint.nodeId)
+            publish()
+        }
+
+        override fun onEndpointLost(endpointId: String) {
+            val node = endpointToNode[endpointId] ?: return
+            val peer = peers[node] ?: return
+            if (peer.discoveredEndpointId != endpointId) return
+            peer.discoveredEndpointId = null
+            log("lost ${node.shortId}")
+            forgetIfIdle(peer)
+            publish()
+        }
+    }
+
+    /** Decides whether to call requestConnection for [node] now, later, or not at all. Safe to call any time. */
+    private fun evaluate(node: NodeId) {
+        val peer = peers[node] ?: return
+        val endpointId = peer.discoveredEndpointId ?: return
+        if (!running || peer.link != LinkState.NONE || !allowed(node)) return
+        if (activeLinkCount() >= policy.maxLinks && !rotateFor(node)) return
+
+        val waitUntil = policy.initiateAt(self, node, peer.seenSince, peer.retryAt)
+        val now = now()
+        if (now < waitUntil) {
+            main.postDelayed({ evaluate(node) }, waitUntil - now)
+            return
+        }
+        requestConnection(peer, endpointId, fallback = !policy.isInitiator(self, node))
+    }
+
+    private fun evaluateAll() = peers.keys.toList().forEach(::evaluate)
+
+    /** Frees a slot for [waiting] if a quiet link can go; otherwise checks again later. */
+    private fun rotateFor(waiting: NodeId): Boolean {
+        val links = linkedPeers().map { PeerPolicy.LinkActivity(it.nodeId, it.lastActivityAt) }
+        val hash = peerHash(waiting)
+        val drop = policy.linkToRotate(links, myHash(), hash, now())
+        if (drop == null) {
+            val peer = peers[waiting]
+            if (peer != null && !peer.rotateCheckPending && hash != null && hash != myHash()) {
+                peer.rotateCheckPending = true
+                main.postDelayed({ peer.rotateCheckPending = false; evaluate(waiting) }, ROTATE_RECHECK_MS)
+            }
+            return false
+        }
+        log("rotate: drop quiet ${drop.shortId} for ${waiting.shortId}")
+        peers[drop]?.let(::disconnect)
+        return true
+    }
+
+    // ---------------------------------------------------------------- connections
+
+    private fun requestConnection(peer: Peer, endpointId: String, fallback: Boolean) {
+        beginLink(peer, endpointId)
+        log("→ request ${peer.nodeId.shortId}" + if (fallback) " (fallback)" else "")
+        client.requestConnection(EndpointInfo(self, mode).encode(), endpointId, lifecycleCallback)
+            .addOnFailureListener { e ->
+                if (statusCode(e) == ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) return@addOnFailureListener
+                logFailure("requestConnection ${peer.nodeId.shortId}", e)
+                if (peer.link == LinkState.CONNECTING && peer.linkEndpointId == endpointId) endLink(peer, failed = true)
+            }
+        publish()
+    }
+
+    private val lifecycleCallback = object : ConnectionLifecycleCallback() {
+        override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+            val endpoint = EndpointInfo.decodeOrNull(info.endpointInfo)
+            if (!running || endpoint == null) {
+                client.rejectConnection(endpointId)
+                return
+            }
+            val node = endpoint.nodeId
+            endpointToNode[endpointId] = node
+            val peer = peers.getOrPut(node) { Peer(node).apply { seenSince = now() } }
+            peer.mode = endpoint.mode
+            if (info.isIncomingConnection) {
+                val reason = policy.incomingRejectReason(allowed(node), peer.link != LinkState.NONE, activeLinkCount())
+                if (reason != null) {
+                    log("✗ reject ${node.shortId}: $reason")
+                    client.rejectConnection(endpointId)
+                    forgetIfIdle(peer)
+                    publish()
+                    return
+                }
+                beginLink(peer, endpointId)
+                log("← incoming from ${node.shortId}")
+            }
+            // Accept at once: the peer may send data before our onConnectionResult runs (SPEC §9.5).
+            client.acceptConnection(endpointId, payloadCallback)
+                .addOnFailureListener { logFailure("acceptConnection ${node.shortId}", it) }
+            publish()
+        }
+
+        override fun onConnectionResult(endpointId: String, resolution: ConnectionResolution) {
+            val peer = peerForLink(endpointId) ?: return
+            if (resolution.status.isSuccess) {
+                peer.link = LinkState.CONNECTED
+                peer.failures = 0
+                peer.retryAt = 0
+                peer.lastActivityAt = now()
+                log("✓ linked ${peer.nodeId.shortId} in ${now() - peer.linkStartedAt} ms")
+                listener.onLinkUp(peer.nodeId, senderFor(peer, endpointId))
+                peer.earlyFrames.forEach { listener.onFrame(peer.nodeId, it) }
+                peer.earlyFrames.clear()
+                publish()
+            } else {
+                log("✗ link ${peer.nodeId.shortId}: ${statusName(resolution.status.statusCode)}")
+                endLink(peer, failed = true)
+            }
+        }
+
+        override fun onDisconnected(endpointId: String) {
+            val peer = peerForLink(endpointId) ?: return
+            log("disconnected ${peer.nodeId.shortId}")
+            endLink(peer, failed = false)
+        }
+    }
+
+    private fun senderFor(peer: Peer, endpointId: String) = FrameSender { bytes ->
+        if (peer.linkEndpointId != endpointId) return@FrameSender
+        peer.lastActivityAt = now()
+        client.sendPayload(endpointId, Payload.fromBytes(bytes))
+            .addOnFailureListener { logFailure("send to ${peer.nodeId.shortId}", it) }
+    }
+
+    private val payloadCallback = object : PayloadCallback() {
+        override fun onPayloadReceived(endpointId: String, payload: Payload) {
+            if (!running) return
+            val peer = peerForLink(endpointId) ?: return
+            val bytes = payload.asBytes() ?: return
+            peer.lastActivityAt = now()
+            when (peer.link) {
+                LinkState.CONNECTED -> listener.onFrame(peer.nodeId, bytes)
+                LinkState.CONNECTING -> peer.earlyFrames += bytes
+                LinkState.NONE -> Unit
+            }
+        }
+
+        override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) = Unit
+    }
+
+    private fun beginLink(peer: Peer, endpointId: String) {
+        val startedAt = now()
+        peer.link = LinkState.CONNECTING
+        peer.linkEndpointId = endpointId
+        peer.linkStartedAt = startedAt
+        peer.earlyFrames.clear()
+        main.postDelayed({
+            if (peer.link == LinkState.CONNECTING && peer.linkStartedAt == startedAt) {
+                log("✗ timeout linking ${peer.nodeId.shortId}")
+                client.disconnectFromEndpoint(endpointId)
+                endLink(peer, failed = true)
+            }
+        }, CONNECT_TIMEOUT_MS)
+    }
+
+    /**
+     * Closes the link bookkeeping and schedules a retry. Resetting [Peer.seenSince] makes the larger node wait a
+     * full fallback window again, so both sides do not keep calling each other at the same moment.
+     */
+    private fun endLink(peer: Peer, failed: Boolean) {
+        if (peer.link == LinkState.CONNECTED) listener.onLinkDown(peer.nodeId)
+        peer.link = LinkState.NONE
+        peer.linkEndpointId = null
+        peer.earlyFrames.clear()
+        if (failed) peer.failures++
+        peer.retryAt = now() + policy.retryDelay(if (failed) peer.failures else 0)
+        peer.seenSince = now()
+        forgetIfIdle(peer)
+        evaluateAll()
+        publish()
+    }
+
+    /** disconnectFromEndpoint does not call our onDisconnected, so the link is closed here. */
+    private fun disconnect(peer: Peer) {
+        peer.linkEndpointId?.let(client::disconnectFromEndpoint)
+        if (peer.link == LinkState.CONNECTED) listener.onLinkDown(peer.nodeId)
+        peer.link = LinkState.NONE
+        peer.linkEndpointId = null
+        peer.retryAt = now() + policy.retryDelay(0)
+        forgetIfIdle(peer)
+    }
+
+    private fun peerForLink(endpointId: String): Peer? {
+        val node = endpointToNode[endpointId] ?: return null
+        return peers[node]?.takeIf { it.linkEndpointId == endpointId }
+    }
+
+    private fun forgetIfIdle(peer: Peer) {
+        if (peer.link == LinkState.NONE && peer.discoveredEndpointId == null) peers.remove(peer.nodeId)
+    }
+
+    private fun allowed(node: NodeId) = policy.allows(allowList.value, node)
+
+    private fun activeLinkCount() = peers.values.count { it.link != LinkState.NONE }
+
+    private fun linkedPeers() = peers.values.filter { it.link == LinkState.CONNECTED }
+
+    private fun publish() {
+        val ids = peers.keys + allowList.value
+        _peers.value = ids.sorted().map { id ->
+            val peer = peers[id]
+            PeerView(id, peer?.mode, peer?.discoveredEndpointId != null, peer?.link ?: LinkState.NONE, allowed(id))
+        }
+    }
+
+    private fun logFailure(what: String, e: Exception) {
+        val code = statusCode(e)
+        if (code in IGNORABLE_STATUS) return
+        log("✗ $what: ${code?.let(::statusName) ?: e.message}")
+    }
+
+    private fun statusCode(e: Exception): Int? = (e as? ApiException)?.statusCode
+
+    private fun statusName(code: Int): String = "${ConnectionsStatusCodes.getStatusCodeString(code)} ($code)"
+
+    private fun now() = SystemClock.elapsedRealtime()
+
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 30_000L
+        const val ROTATE_RECHECK_MS = 30_000L
+
+        val IGNORABLE_STATUS = setOf(
+            ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING,
+            ConnectionsStatusCodes.STATUS_ALREADY_DISCOVERING,
+            ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT,
+        )
+    }
+}

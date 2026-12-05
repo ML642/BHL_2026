@@ -1,0 +1,100 @@
+package app.rubblemesh.hq.victims;
+
+import app.rubblemesh.hq.stream.SseHub;
+import app.rubblemesh.protocol.Mode;
+import app.rubblemesh.protocol.Priority;
+import app.rubblemesh.protocol.Tag;
+import java.time.Clock;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Optional;
+import java.util.regex.Pattern;
+import org.springframework.stereotype.Service;
+
+/** Victim registry rules: idempotent upserts, forward-only status, priority from the shared protocol code. */
+@Service
+public class VictimService {
+    private static final Pattern NODE_ID = Pattern.compile("[0-9a-f]{12}");
+
+    private final VictimRepository repository;
+    private final SseHub hub;
+    private final Clock clock;
+
+    public VictimService(VictimRepository repository, SseHub hub, Clock clock) {
+        this.repository = repository;
+        this.hub = hub;
+        this.clock = clock;
+    }
+
+    /** @return the number of reports accepted (well-formed), whether or not they changed anything. */
+    public synchronized int sync(List<VictimReport> reports) {
+        int accepted = 0;
+        for (VictimReport raw : reports) {
+            VictimReport report = sanitize(raw);
+            if (report == null) continue;
+            accepted++;
+            long now = now();
+            Optional<Victim> existing = repository.find(report.nodeId());
+            Victim next = existing.map(v -> v.merge(report, now)).orElseGet(() -> Victim.detected(report, now));
+            if (existing.isPresent() && next == existing.get()) continue;
+            repository.save(next);
+            hub.publishVictim(view(next));
+        }
+        return accepted;
+    }
+
+    public synchronized StatusChange changeStatus(String nodeId, Status next) {
+        Optional<Victim> existing = repository.find(nodeId);
+        if (existing.isEmpty()) return StatusChange.NOT_FOUND;
+        Victim victim = existing.get();
+        if (!victim.status().canMoveTo(next)) return StatusChange.BACKWARDS;
+        if (victim.status() != next) {
+            Victim updated = victim.withStatus(next, now());
+            repository.save(updated);
+            hub.publishVictim(view(updated));
+        }
+        return StatusChange.OK;
+    }
+
+    public List<VictimView> list() {
+        return repository.findAll().stream()
+                .map(this::view)
+                .sorted(Comparator.<VictimView>comparingInt(v -> -v.priority()).thenComparingLong(VictimView::createdAt))
+                .toList();
+    }
+
+    public Optional<VictimView> get(String nodeId) {
+        return repository.find(nodeId).map(this::view);
+    }
+
+    private VictimView view(Victim v) {
+        return VictimView.of(v, Priority.score(v.basePriority(), v.createdAt(), now(), v.battery()));
+    }
+
+    private long now() {
+        return clock.instant().getEpochSecond();
+    }
+
+    /** Drops malformed reports; keeps only known tags and modes so the dashboard never renders arbitrary input. */
+    private static VictimReport sanitize(VictimReport r) {
+        if (r == null || r.nodeId() == null || !NODE_ID.matcher(r.nodeId()).matches()) return null;
+        String mode = isKnownMode(r.mode()) ? r.mode() : Mode.SOS.name();
+        List<String> tags = r.tags() == null ? List.of()
+                : r.tags().stream().filter(VictimService::isKnownTag).distinct().toList();
+        return new VictimReport(r.nodeId(), r.recordVersion(), r.createdAt(), r.lat(), r.lon(), r.accuracyM(), r.floor(),
+                r.dhDm(), Math.max(0, Math.min(100, r.battery())), mode, tags, Math.max(0, r.basePriority()),
+                r.observedAt(), r.lastRssi());
+    }
+
+    private static boolean isKnownMode(String mode) {
+        for (Mode m : Mode.values()) if (m.name().equals(mode)) return true;
+        return false;
+    }
+
+    private static boolean isKnownTag(String tag) {
+        for (Tag t : Tag.values()) if (t.name().equals(tag)) return true;
+        return false;
+    }
+
+    public enum StatusChange { OK, NOT_FOUND, BACKWARDS }
+}

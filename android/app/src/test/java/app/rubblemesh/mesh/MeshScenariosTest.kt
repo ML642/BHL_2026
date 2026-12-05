@@ -1,0 +1,182 @@
+package app.rubblemesh.mesh
+
+import app.rubblemesh.protocol.Command
+import app.rubblemesh.protocol.GossipFrame
+import app.rubblemesh.protocol.Mode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Multi-hop scenarios from PLAN "InMemoryMesh" and SPEC §18, on simulated phones. */
+class MeshScenariosTest {
+    private val mesh = InMemoryMesh()
+    private val a = mesh.node("A")
+    private val b = mesh.node("B")
+    private val c = mesh.node("C")
+    private val d = mesh.node("D") // rescuer
+
+    init {
+        d.mode.onRescuerDuty(true)
+    }
+
+    @Test
+    fun sosRecordReachesTheEndOfAChain() {
+        mesh.chain(a, b, c, d)
+        b.relay()
+        c.relay()
+        a.sos()
+
+        assertTrue("A's record must reach D over 3 hops", d.has(a))
+        assertEquals("D heard it from C", c.id, d.store.record(a.id)!!.receivedFrom)
+        assertTrue(d.store.record(a.id)!!.record.isSos)
+        assertTrue(d.has(b) && d.has(c))
+    }
+
+    @Test
+    fun downloadedTravelsBackAndSwitchesVictimToBeaconOnly() {
+        mesh.chain(a, b, c, d)
+        b.relay()
+        c.relay()
+        a.sos()
+        assertEquals(Mode.SOS, a.mode.mode)
+
+        mesh.issue(Command.Kind.DOWNLOADED, target = a, by = d)
+
+        assertTrue(a.store.isDownloaded(a.id, a.own.state.value.createdAt))
+        assertEquals(Mode.BEACON_ONLY, a.mode.mode)
+        assertEquals("relays keep relaying", Mode.RELAY, b.mode.mode)
+    }
+
+    @Test
+    fun beaconOnlyWaitsUntilEveryHeldSosRecordIsDownloaded() {
+        val e = mesh.node("E") // a second victim, deeper in the rubble, reachable only through A
+        mesh.chain(e, a, b, d)
+        e.sos()
+        a.sos()
+        assertTrue(a.has(e))
+
+        mesh.issue(Command.Kind.DOWNLOADED, target = a, by = d)
+        assertEquals("A still carries E's undownloaded SOS", Mode.SOS, a.mode.mode)
+
+        mesh.issue(Command.Kind.DOWNLOADED, target = e, by = d)
+        assertEquals(Mode.BEACON_ONLY, a.mode.mode)
+        assertEquals(Mode.BEACON_ONLY, e.mode.mode)
+    }
+
+    @Test
+    fun storeAndForwardAcrossAGap() {
+        a.sos()
+        mesh.link(a, b)
+        mesh.unlink(a, b)
+        mesh.link(b, c)
+        assertTrue("C gets A's record from B after A is gone", c.has(a))
+        assertEquals(b.id, c.store.record(a.id)!!.receivedFrom)
+    }
+
+    @Test
+    fun newerVersionReplacesOlderAcrossHops() {
+        mesh.chain(a, b, c)
+        a.relay()
+        val first = c.store.record(a.id)!!.record.version
+        mesh.nowMs += 60_000
+        a.mode.onRescued()
+        a.sos()
+        val latest = c.store.record(a.id)!!.record
+        assertTrue(latest.version > first)
+        assertTrue(latest.isSos)
+    }
+
+    @Test
+    fun duplicateEndpointDoesNotOpenASecondSession() {
+        mesh.link(a, b)
+        val counter = mesh.duplicateEndpoint(a, b)
+        assertEquals("no HELLO/INVENTORY on the duplicate", 0, counter.count)
+        assertEquals(1, a.engine.sessionInfo.size)
+    }
+
+    @Test
+    fun tamperedRecordIsRejectedAndNotForwarded() {
+        mesh.chain(b, c, d)
+        val victim = mesh.node("X")
+        victim.sos() // not linked: we only borrow its signed record bytes
+        val bytes = victim.store.record(victim.id)!!.bytes.clone()
+        bytes[30] = (bytes[30] + 1).toByte()
+
+        c.engine.onFrame(b.id, GossipFrame.Records(listOf(bytes)).encode())
+        mesh.run()
+
+        assertNull(c.store.record(victim.id))
+        assertNull(d.store.record(victim.id))
+        assertEquals(1, c.store.stats.value.invalidRecords)
+    }
+
+    @Test
+    fun forgedCommandIsRejected() {
+        mesh.chain(a, b)
+        a.sos()
+        val forger = app.rubblemesh.crypto.Ed25519Signer.generate()
+        val unsigned = Command.unsigned(
+            app.rubblemesh.protocol.CommandId.random(java.security.SecureRandom()), Command.Kind.RING,
+            a.id, a.own.state.value.createdAt, 0, b.id,
+        )
+        val forged = unsigned.withSignature(forger.sign(unsigned.signedBytes())).encode()
+        a.engine.onFrame(b.id, GossipFrame.Commands(listOf(forged)).encode())
+        assertEquals(0, a.siren.rings)
+        assertEquals(1, a.store.stats.value.invalidCommands)
+    }
+
+    @Test
+    fun meshConvergesAndThenStaysSilent() {
+        val e = mesh.node("E")
+        mesh.chain(a, b, c, d)
+        mesh.link(b, e)
+        mesh.link(e, c) // a loop in the topology: B–C–E
+        b.relay()
+        c.relay()
+        e.relay()
+        a.sos()
+        mesh.issue(Command.Kind.DOWNLOADED, target = a, by = d)
+
+        val hashes = mesh.nodes.map { it.store.dataHashHex.value }.toSet()
+        assertEquals("all nodes hold the same data", 1, hashes.size)
+
+        mesh.nodes.forEach { it.engine.pushAll() }
+        assertEquals("nothing left to send once converged", 0, mesh.run())
+    }
+
+    @Test
+    fun ringExecutesOnceAndOnlyForTheCurrentSession() {
+        mesh.chain(a, b, d)
+        a.sos()
+        val session = a.own.state.value.createdAt
+
+        mesh.issue(Command.Kind.RING, target = a, by = d, createdAt = session - 100)
+        assertEquals("command for another SOS session is ignored", 0, a.siren.rings)
+
+        val ring = mesh.issue(Command.Kind.RING, target = a, by = d)
+        assertEquals(1, a.siren.rings)
+
+        a.engine.onFrame(b.id, GossipFrame.Commands(listOf(ring.encode())).encode())
+        assertEquals("a replay does not ring again", 1, a.siren.rings)
+
+        mesh.issue(Command.Kind.RING_STOP, target = a, by = d)
+        assertEquals(1, a.siren.stops)
+    }
+
+    @Test
+    fun lostFrameIsRecoveredOnTheNextLink() {
+        a.sos()
+        mesh.dropNextFrame(a, b) // HELLO lost; INVENTORY still arrives
+        mesh.link(a, b)
+        assertTrue(b.has(a))
+
+        mesh.unlink(a, b)
+        mesh.nowMs += 1_000
+        a.publishAndPush()
+        assertFalse(b.store.record(a.id)!!.record.version == a.store.record(a.id)!!.record.version)
+        mesh.link(a, b)
+        assertEquals(a.store.record(a.id)!!.record.version, b.store.record(a.id)!!.record.version)
+    }
+}

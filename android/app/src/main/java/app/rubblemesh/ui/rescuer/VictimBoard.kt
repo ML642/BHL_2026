@@ -1,0 +1,110 @@
+package app.rubblemesh.ui.rescuer
+
+import app.rubblemesh.ble.BeaconSighting
+import app.rubblemesh.crypto.RescuerKeys
+import app.rubblemesh.data.CapturedPosition
+import app.rubblemesh.data.NodeStore
+import app.rubblemesh.data.StoredRecord
+import app.rubblemesh.protocol.Beacon
+import app.rubblemesh.protocol.Mode
+import app.rubblemesh.protocol.NodeId
+import app.rubblemesh.protocol.Position
+import app.rubblemesh.protocol.Priority
+import app.rubblemesh.protocol.ProfileV1
+import app.rubblemesh.protocol.Tag
+import java.util.Calendar
+
+/** One row of the rescuer's list (SPEC §12). [profile] is decrypted on demand and lives in memory only. */
+data class VictimItem(
+    val nodeId: NodeId,
+    val createdAt: Long,
+    val recordVersion: Long,
+    val isSos: Boolean,
+    val score: Int,
+    val basePriority: Int,
+    val tags: List<Tag>,
+    val profile: ProfileV1?,
+    val hasProfile: Boolean,
+    val floor: Int?,
+    val dhDm: Int,
+    val position: Position.LatLon?,
+    val accuracyM: Int?,
+    val distanceM: Double?,
+    val bearingDeg: Double?,
+    val battery: Int,
+    val mode: Mode,
+    val minutesSinceTrigger: Int,
+    /** Short id of the peer that handed us this record, or null when we heard it directly. */
+    val via: String?,
+    val downloaded: Boolean,
+    val lastRssi: Int?,
+    /** Unix s of the last BLE sighting, or of the record arrival when never heard. */
+    val observedAt: Long,
+)
+
+/** Builds the prioritized victim list from gossip records, commands and live BLE sightings. */
+class VictimBoard(private val store: NodeStore, private val keys: RescuerKeys) {
+    /** In-memory only (SPEC §12): profiles are never written to disk on the rescuer phone. */
+    private val profileCache = HashMap<Pair<NodeId, Long>, ProfileV1?>()
+
+    @Synchronized
+    fun items(
+        records: List<StoredRecord>,
+        sightings: Map<NodeId, BeaconSighting>,
+        rescuer: CapturedPosition?,
+        nowSeconds: Long,
+    ): List<VictimItem> = records
+        .map { item(it, sightings[it.record.nodeId], rescuer, nowSeconds) }
+        .sortedWith { a, b ->
+            if (a.isSos != b.isSos) (if (a.isSos) -1 else 1)
+            else Priority.compare(a.score, a.createdAt, b.score, b.createdAt)
+        }
+
+    @Synchronized
+    fun forget() = profileCache.clear()
+
+    private fun item(stored: StoredRecord, sighting: BeaconSighting?, rescuer: CapturedPosition?, now: Long): VictimItem {
+        val record = stored.record
+        val beacon = record.beacon
+        val profile = if (record.hasProfile) decrypt(stored) else null
+        val year = Calendar.getInstance().get(Calendar.YEAR)
+        val base = profile?.let { Priority.base(it, year) } ?: 0
+        val battery = sighting?.beacon?.battery ?: beacon.battery
+        val position = if (beacon.isPositionValid && rescuer != null) {
+            Position.decode(beacon.dx, beacon.dy, rescuer.lat, rescuer.lon)
+        } else {
+            null
+        }
+        val here = rescuer?.let { Position.LatLon(it.lat, it.lon) }
+        return VictimItem(
+            nodeId = record.nodeId,
+            createdAt = record.createdAt,
+            recordVersion = record.version,
+            isSos = record.isSos,
+            score = if (record.isSos) Priority.score(base, record.createdAt, now, battery) else 0,
+            basePriority = base,
+            tags = profile?.let { Tag.of(it, year) }.orEmpty(),
+            profile = profile,
+            hasProfile = record.hasProfile,
+            floor = beacon.floor.takeIf { it != Beacon.FLOOR_UNKNOWN },
+            dhDm = beacon.dh,
+            position = position,
+            accuracyM = position?.let { beacon.accuracy },
+            distanceM = if (position != null && here != null) Position.distanceMetres(here, position) else null,
+            bearingDeg = if (position != null && here != null) Position.bearingDegrees(here, position) else null,
+            battery = battery,
+            mode = sighting?.beacon?.mode ?: beacon.mode,
+            minutesSinceTrigger = sighting?.beacon?.minutesSinceTrigger?.takeIf { it > 0 }
+                ?: Beacon.minutesSince(record.createdAt, now),
+            via = stored.receivedFrom?.takeIf { it != record.nodeId }?.shortId,
+            downloaded = record.isSos && store.isDownloaded(record.nodeId, record.createdAt),
+            lastRssi = sighting?.rssi,
+            observedAt = sighting?.wallMs?.div(1000) ?: (stored.receivedAt / 1000),
+        )
+    }
+
+    private fun decrypt(stored: StoredRecord): ProfileV1? {
+        val key = stored.record.nodeId to stored.record.version
+        return profileCache.getOrPut(key) { keys.decryptProfile(stored.record.ciphertext, stored.record.nodeId) }
+    }
+}

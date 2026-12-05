@@ -1,0 +1,273 @@
+package app.rubblemesh.ui
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.rubblemesh.AppGraph
+import app.rubblemesh.data.Role
+import app.rubblemesh.node.EventLog
+import app.rubblemesh.protocol.Command
+import app.rubblemesh.protocol.Mode
+import app.rubblemesh.protocol.NodeId
+import app.rubblemesh.ui.civilian.CivilianHomeScreen
+import app.rubblemesh.ui.civilian.CivilianUi
+import app.rubblemesh.ui.debug.DebugScreen
+import app.rubblemesh.ui.debug.DebugUi
+import app.rubblemesh.ui.finder.FinderScreen
+import app.rubblemesh.ui.rescuer.ImportKeysScreen
+import app.rubblemesh.ui.rescuer.RescuerUi
+import app.rubblemesh.ui.rescuer.VictimDetailScreen
+import app.rubblemesh.ui.rescuer.VictimItem
+import app.rubblemesh.ui.rescuer.VictimListScreen
+import app.rubblemesh.ui.settings.SettingsScreen
+import app.rubblemesh.ui.settings.SettingsUi
+import app.rubblemesh.ui.setup.ProfileScreen
+import app.rubblemesh.ui.setup.Readiness
+import app.rubblemesh.ui.setup.ReadinessScreen
+import app.rubblemesh.ui.setup.RoleScreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Screens pushed on top of the role's home screen. */
+private sealed interface Route {
+    data object Settings : Route
+    data object Readiness : Route
+    data object Debug : Route
+    data object EditProfile : Route
+    data class Detail(val node: NodeId) : Route
+    data class Finder(val node: NodeId) : Route
+}
+
+/** Navigation: a tiny back stack over the role's home screen. All state comes from [AppGraph] flows. */
+@Composable
+fun AppRoot(graph: AppGraph) {
+    val context = LocalContext.current
+    val role by graph.settings.role.collectAsStateWithLifecycle()
+    val stack = remember { mutableStateListOf<Route>() }
+    val push: (Route) -> Unit = { stack.add(it) }
+    val pop: () -> Unit = { stack.removeLastOrNull() }
+    val shortId = graph.self.shortId
+    val openDebug = { push(Route.Debug) }
+
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+    LaunchedEffect(Unit) {
+        if (!Readiness.permissionsGranted(context)) permissions.launch(Readiness.requiredPermissions())
+    }
+    BackHandler(enabled = stack.isNotEmpty(), onBack = pop)
+
+    when (val route = stack.lastOrNull()) {
+        null -> Home(graph, role, push)
+        Route.Debug -> DebugRoute(graph, pop)
+        Route.Readiness -> {
+            val keys = role != Role.RESCUER || graph.rescuerKeys.imported.collectAsStateWithLifecycle().value
+            ReadinessScreen(shortId, keys, onBack = pop, onDebug = openDebug)
+        }
+        Route.EditProfile -> {
+            val profile by graph.profiles.profile.collectAsStateWithLifecycle()
+            ProfileScreen(shortId, profile, onBack = pop, onDebug = openDebug) { p, consentAt ->
+                graph.profiles.save(p, consentAt)
+                pop()
+            }
+        }
+        Route.Settings -> SettingsRoute(graph, role, push, pop)
+        is Route.Detail -> {
+            val victims = rememberVictims(graph)
+            val actions = rescuerActions(graph, push)
+            VictimDetailScreen(
+                victims.firstOrNull { it.nodeId == route.node }, shortId, pop, openDebug,
+                onDownloaded = actions.downloaded, onFind = actions.find, onRing = actions.ring, onRingStop = actions.ringStop,
+            )
+        }
+        is Route.Finder -> {
+            DisposableEffect(route.node) {
+                graph.finderTarget.value = route.node
+                onDispose { graph.finderTarget.value = null }
+            }
+            val victims = rememberVictims(graph)
+            val victim = victims.firstOrNull { it.nodeId == route.node }
+            FinderScreen(
+                route.node, graph.sightings.raw, onBack = pop,
+                onRing = { victim?.let { graph.actions.issueCommand(Command.Kind.RING, it.nodeId, it.createdAt) } },
+                onRingStop = { victim?.let { graph.actions.issueCommand(Command.Kind.RING_STOP, it.nodeId, it.createdAt) } },
+            )
+        }
+    }
+}
+
+@Composable
+private fun Home(graph: AppGraph, role: Role?, push: (Route) -> Unit) {
+    val context = LocalContext.current
+    val shortId = graph.self.shortId
+    val openDebug = { push(Route.Debug) }
+    val profile by graph.profiles.profile.collectAsStateWithLifecycle()
+    val imported by graph.rescuerKeys.imported.collectAsStateWithLifecycle()
+
+    when {
+        role == null -> RoleScreen(
+            shortId, openDebug,
+            onCivilian = { graph.settings.setRole(Role.CIVILIAN) },
+            onRescuer = { graph.settings.setRole(Role.RESCUER) },
+        )
+        role == Role.CIVILIAN && profile == null -> ProfileScreen(
+            shortId, null, onBack = { graph.settings.setRole(null) }, onDebug = openDebug,
+        ) { p, consentAt ->
+            graph.profiles.save(p, consentAt)
+            push(Route.Readiness)
+        }
+        role == Role.CIVILIAN -> {
+            val own by graph.ownState.state.collectAsStateWithLifecycle()
+            val peers by graph.meshPeers.collectAsStateWithLifecycle()
+            val records by graph.store.records.collectAsStateWithLifecycle()
+            CivilianHomeScreen(
+                CivilianUi(own, peers, records.count { it.record.isSos }, profile != null),
+                shortId, openDebug,
+                onSettings = { push(Route.Settings) },
+                onSos = { graph.actions.triggerSos(context) },
+                onCancelSos = { graph.actions.cancelSos(context) },
+                onRelay = { graph.actions.startRelay(context) },
+                onRescued = { graph.actions.rescued(context) },
+            )
+        }
+        !imported -> ImportKeysScreen(shortId, openDebug, onBack = { graph.settings.setRole(null) }) { bytes ->
+            runCatching { graph.rescuerKeys.import(bytes) }.exceptionOrNull()?.let { it.message ?: "Import failed" }
+        }
+        else -> RescuerHome(graph, push)
+    }
+}
+
+@Composable
+private fun RescuerHome(graph: AppGraph, push: (Route) -> Unit) {
+    val context = LocalContext.current
+    val own by graph.ownState.state.collectAsStateWithLifecycle()
+    val sync by graph.hqSync.status.collectAsStateWithLifecycle()
+    val position by graph.rescuerPosition.collectAsStateWithLifecycle()
+    val victims = rememberVictims(graph)
+    val actions = rescuerActions(graph, push)
+
+    LaunchedEffect(Unit) {
+        graph.hqSync.registerAutoSync(context.applicationContext, graph.hqChanges)
+        graph.positionCapture.capture(null)?.let { graph.rescuerPosition.value = it }
+    }
+    VictimListScreen(
+        RescuerUi(victims, own.mode == Mode.RESCUER, sync, position != null),
+        graph.self.shortId,
+        onDebug = { push(Route.Debug) },
+        onSettings = { push(Route.Settings) },
+        onDuty = { on ->
+            graph.actions.setRescuerDuty(context, on)
+            if (on) graph.scope.launch { graph.positionCapture.capture(null)?.let { graph.rescuerPosition.value = it } }
+        },
+        onSync = {
+            graph.scope.launch {
+                graph.positionCapture.capture(null)?.let { graph.rescuerPosition.value = it }
+                graph.hqSync.syncNow()
+            }
+        },
+        onOpen = { push(Route.Detail(it.nodeId)) },
+        onDownloaded = actions.downloaded,
+        onFind = actions.find,
+        onRing = actions.ring,
+    )
+}
+
+private class RescuerActions(
+    val downloaded: (VictimItem) -> Unit,
+    val find: (VictimItem) -> Unit,
+    val ring: (VictimItem) -> Unit,
+    val ringStop: (VictimItem) -> Unit,
+)
+
+@Composable
+private fun rescuerActions(graph: AppGraph, push: (Route) -> Unit): RescuerActions {
+    val context = LocalContext.current
+    fun issue(kind: Command.Kind, v: VictimItem) {
+        runCatching { graph.actions.issueCommand(kind, v.nodeId, v.createdAt) }
+            .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_SHORT).show() }
+        if (graph.modeController.mode != Mode.RESCUER) {
+            Toast.makeText(context, "Start search to send it", Toast.LENGTH_SHORT).show()
+        }
+    }
+    return RescuerActions(
+        downloaded = { issue(Command.Kind.DOWNLOADED, it) },
+        find = { push(Route.Finder(it.nodeId)) },
+        ring = { issue(Command.Kind.RING, it) },
+        ringStop = { issue(Command.Kind.RING_STOP, it) },
+    )
+}
+
+/** Victim list, recomputed when records, commands, sightings or the rescuer position change, and every 30 s. */
+@Composable
+private fun rememberVictims(graph: AppGraph): List<VictimItem> {
+    val records by graph.store.records.collectAsStateWithLifecycle()
+    val commands by graph.store.commands.collectAsStateWithLifecycle()
+    val sightings by graph.sightings.sightings.collectAsStateWithLifecycle()
+    val position by graph.rescuerPosition.collectAsStateWithLifecycle()
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            tick++
+        }
+    }
+    return remember(records, commands, sightings, position, tick) {
+        graph.victimBoard.items(records, sightings, position, System.currentTimeMillis() / 1000)
+    }
+}
+
+@Composable
+private fun SettingsRoute(graph: AppGraph, role: Role?, push: (Route) -> Unit, pop: () -> Unit) {
+    val context = LocalContext.current
+    val peers by graph.meshPeers.collectAsStateWithLifecycle()
+    val allowList by graph.settings.allowList.collectAsStateWithLifecycle()
+    val demoTopology by graph.settings.demoTopology.collectAsStateWithLifecycle()
+    SettingsScreen(
+        SettingsUi(role, graph.settings.hqUrl, graph.settings.hqApiKey, peers, allowList, demoTopology),
+        graph.self.shortId,
+        onBack = pop,
+        onDebug = { push(Route.Debug) },
+        onSaveHq = { url, key ->
+            graph.settings.hqUrl = url
+            graph.settings.hqApiKey = key
+            Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+        },
+        onAllow = graph.settings::setAllowed,
+        onDemoTopology = graph.settings::setDemoTopology,
+        onClearAllowList = graph.settings::clearAllowList,
+        onReadiness = { push(Route.Readiness) },
+        onEditProfile = { push(Route.EditProfile) },
+        onForgetKeys = {
+            graph.actions.setRescuerDuty(context, false)
+            graph.rescuerKeys.forget()
+            graph.victimBoard.forget()
+            pop()
+        },
+        onSwitchRole = {
+            if (role == Role.RESCUER) graph.actions.setRescuerDuty(context, false) else graph.actions.rescued(context)
+            graph.hqSync.unregisterAutoSync(context.applicationContext)
+            graph.settings.setRole(null)
+            pop()
+        },
+    )
+}
+
+@Composable
+private fun DebugRoute(graph: AppGraph, pop: () -> Unit) {
+    val own by graph.ownState.state.collectAsStateWithLifecycle()
+    val hash by graph.store.dataHashHex.collectAsStateWithLifecycle()
+    val stats by graph.store.stats.collectAsStateWithLifecycle()
+    val sightings by graph.sightings.sightings.collectAsStateWithLifecycle()
+    val peers by graph.meshPeers.collectAsStateWithLifecycle()
+    val log by EventLog.lines.collectAsStateWithLifecycle()
+    DebugScreen(DebugUi(graph.self, own, hash, stats, sightings, peers, log), onBack = pop)
+}

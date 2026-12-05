@@ -1,0 +1,53 @@
+package app.rubblemesh.hq.victims;
+
+import java.util.List;
+
+/** A victim as HQ stores it: the latest report merged by the rules of SPEC §13.1, plus the HQ status. */
+public record Victim(
+        String nodeId,
+        long recordVersion,
+        long createdAt,
+        Double lat,
+        Double lon,
+        Integer accuracyM,
+        Integer floor,
+        Integer dhDm,
+        int battery,
+        String mode,
+        List<String> tags,
+        int basePriority,
+        long observedAt,
+        Integer lastRssi,
+        Status status,
+        long updatedAt) {
+
+    static Victim detected(VictimReport r, long now) {
+        return new Victim(r.nodeId(), r.recordVersion(), r.createdAt(), r.lat(), r.lon(), r.accuracyM(), r.floor(),
+                r.dhDm(), r.battery(), r.mode(), r.tags(), r.basePriority(), r.observedAt(), r.lastRssi(),
+                Status.DETECTED, now);
+    }
+
+    /**
+     * Applies a report: record fields only from a higher {@code recordVersion}, observation fields only from a newer
+     * {@code observedAt}. Battery and mode follow whichever of the two is newer. Status never changes here.
+     * Returns {@code this} when nothing changed, so repeated or out-of-order uploads are harmless.
+     */
+    Victim merge(VictimReport r, long now) {
+        boolean newerRecord = r.recordVersion() > recordVersion;
+        boolean newerObservation = r.observedAt() > observedAt;
+        if (!newerRecord && !newerObservation) return this;
+
+        Victim base = newerRecord
+                ? new Victim(nodeId, r.recordVersion(), r.createdAt(), r.lat(), r.lon(), r.accuracyM(), r.floor(),
+                        r.dhDm(), r.battery(), r.mode(), r.tags(), r.basePriority(), observedAt, lastRssi, status, now)
+                : this;
+        if (!newerObservation) return base;
+        return new Victim(nodeId, base.recordVersion, base.createdAt, base.lat, base.lon, base.accuracyM, base.floor,
+                base.dhDm, r.battery(), r.mode(), base.tags, base.basePriority, r.observedAt(), r.lastRssi(), status, now);
+    }
+
+    Victim withStatus(Status next, long now) {
+        return new Victim(nodeId, recordVersion, createdAt, lat, lon, accuracyM, floor, dhDm, battery, mode, tags,
+                basePriority, observedAt, lastRssi, next, now);
+    }
+}

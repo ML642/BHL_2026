@@ -49,7 +49,7 @@ If this file and `docs/SPEC.md` disagree, SPEC wins. Report the mismatch.
 
 | Area | Choice |
 |---|---|
-| Android | Kotlin, minSdk 26, Jetpack Compose, Room |
+| Android | Kotlin, minSdk 26, Jetpack Compose; gossip store is a binary snapshot file (SPEC D15) |
 | Shared protocol | Plain Java library `/protocol`, `options.release = 17` |
 | Mesh transport | Google Nearby Connections API, strategy `P2P_CLUSTER` |
 | Beacon | BLE legacy, non-connectable `AdvertisingSet` (27-byte manufacturer payload) + filtered `BluetoothLeScanner` |
