@@ -135,7 +135,10 @@ class NodeService : Service() {
             .launchIn(scope)
 
         // Neighbours for the HQ graph: only a change in WHO we hear re-signs the record, never RSSI jitter (SPEC §7).
-        combine(graph.sightings.sightings, minuteTicks()) { s, _ -> NeighbourSelector.select(s) }
+        // With demo topology on, only allow-listed phones count (SPEC §16).
+        combine(graph.sightings.sightings, graph.settings.linkAllowList, minuteTicks()) { s, allow, _ ->
+            NeighbourSelector.select(s, allow)
+        }
             .distinctUntilChanged { a, b -> a.map { it.nodeId }.toSet() == b.map { it.nodeId }.toSet() }
             .debounce(NEIGHBOUR_DEBOUNCE_MS)
             .onEach { neighbours.value = it }

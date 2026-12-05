@@ -35,18 +35,39 @@ data class GraphEdge(val a: NodeId, val b: NodeId, val rssi: Int?, val meshLink:
 /**
  * The rescuer phone's view of the mesh: who hears whom over BLE (every node's signed neighbour list plus what this
  * phone hears) and which peers this phone exchanges data with. Answers "through whom did this victim reach me".
+ * [receivedFrom]: record owner -> the peer that handed us its record, i.e. the first hop of its data's route.
  */
-data class MeshGraph(val self: NodeId, val nodes: List<GraphNode>, val edges: List<GraphEdge>) {
+data class MeshGraph(
+    val self: NodeId,
+    val nodes: List<GraphNode>,
+    val edges: List<GraphEdge>,
+    val receivedFrom: Map<NodeId, NodeId> = emptyMap(),
+) {
     fun node(id: NodeId): GraphNode? = nodes.firstOrNull { it.id == id }
 
-    /** Fewest hops from this phone to [to]; mesh links first, BLE hearing only when they do not reach. */
-    fun path(to: NodeId): List<NodeId>? =
-        shortestPath(to, edges.filter { it.meshLink }) ?: shortestPath(to, edges)
+    /**
+     * Changes only when the picture should move: nodes, edges, or a signal shifting by 10 dB. RSSI jitters by a few
+     * dB every second; re-running the layout on each reading made the whole graph wobble.
+     */
+    val layoutKey: Any
+        get() = nodes.map { it.id }.toSet() to edges.map { Triple(it.a, it.b, it.rssi?.let { r -> Math.floorDiv(r, 10) }) }.toSet()
 
-    private fun shortestPath(to: NodeId, usable: List<GraphEdge>): List<NodeId>? {
+    /**
+     * Route of [to]'s data to this phone. A direct Nearby peer is one hop. Otherwise the data came in over the
+     * peer that handed us the record, so the route starts there and only the rest follows BLE hearing; a plain BLE
+     * shortest path would draw a direct line to any phone this one happens to hear.
+     */
+    fun path(to: NodeId): List<NodeId>? {
+        shortestPath(self, to, edges.filter { it.meshLink })?.let { return it }
+        val via = receivedFrom[to]?.takeIf { it != self && it != to } ?: return shortestPath(self, to, edges)
+        val rest = shortestPath(via, to, edges.filter { it.other(self) == null })
+        return listOf(self) + (rest ?: listOf(via, to))
+    }
+
+    private fun shortestPath(from: NodeId, to: NodeId, usable: List<GraphEdge>): List<NodeId>? {
         val cameFrom = HashMap<NodeId, NodeId>()
-        val queue = ArrayDeque(listOf(self))
-        val seen = hashSetOf(self)
+        val queue = ArrayDeque(listOf(from))
+        val seen = hashSetOf(from)
         while (queue.isNotEmpty()) {
             val at = queue.removeFirst()
             if (at == to) return generateSequence(to) { cameFrom[it] }.toList().reversed()
@@ -82,6 +103,7 @@ data class MeshGraph(val self: NodeId, val nodes: List<GraphNode>, val edges: Li
             val activeVictims = victims.filter { it.isSos || it.mode != Mode.IDLE }
             val byId = activeVictims.associateBy { it.nodeId }
             val rescuers = links.filter { it.fromMode == Mode.RESCUER }.map { it.from }.toSet() +
+                links.filter { it.toMode == Mode.RESCUER }.map { it.to } +
                 peers.filter { it.mode == Mode.RESCUER }.map { it.nodeId }
             val ids = (listOf(self) + activeVictims.map { it.nodeId } + edges.values.flatMap { listOf(it.a, it.b) }).distinct()
             val nodes = ids.map { id ->
@@ -94,7 +116,7 @@ data class MeshGraph(val self: NodeId, val nodes: List<GraphNode>, val edges: Li
                 }
                 GraphNode(id, kind, v?.profile?.displayName?.trim()?.takeIf { it.isNotEmpty() }, v?.downloaded == true)
             }
-            return MeshGraph(self, nodes, edges.values.toList())
+            return MeshGraph(self, nodes, edges.values.toList(), receivedFrom)
         }
     }
 }

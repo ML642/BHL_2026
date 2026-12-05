@@ -248,6 +248,12 @@ class NearbyTransport(
                 }
                 beginLink(peer, endpointId)
                 log("← incoming from ${node.shortId}")
+            } else if (peer.link != LinkState.CONNECTING || peer.linkEndpointId != endpointId) {
+                // Our own request, but we already gave up on it (timeout or failure). Accepting would open a link
+                // our bookkeeping ignores: it would hold a Nearby slot and make the retry fail as "already connected".
+                log("✗ drop late handshake with ${node.shortId}")
+                client.rejectConnection(endpointId)
+                return
             }
             // Accept at once: the peer may send data before our onConnectionResult runs (SPEC §9.5).
             client.acceptConnection(endpointId, payloadCallback)

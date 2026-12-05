@@ -59,9 +59,18 @@ object NeighbourSelector {
     /** A node heard in the last minute counts as a neighbour. */
     const val MAX_AGE_MS = 60_000L
 
-    fun select(sightings: Map<NodeId, BeaconSighting>, nowElapsedMs: Long = SystemClock.elapsedRealtime()): List<Neighbour> =
+    /**
+     * @param allowList the demo allow-list (SPEC §16), null when demo topology is off. With it on, only phones this
+     *   node may link with count, so the graph shows the simulated topology instead of every phone on the demo table.
+     */
+    fun select(
+        sightings: Map<NodeId, BeaconSighting>,
+        allowList: Set<NodeId>? = null,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+    ): List<Neighbour> =
         sightings.values
             .filter { nowElapsedMs - it.elapsedMs <= MAX_AGE_MS }
+            .filter { allowList == null || it.beacon.nodeId in allowList }
             .sortedByDescending { it.rssi }
             .take(Neighbour.MAX_COUNT)
             .map { Neighbour(it.beacon.nodeId, it.rssi) }

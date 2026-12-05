@@ -92,6 +92,41 @@ class MeshGraphTest {
         assertEquals(p, GraphLayout.relax(g)) // deterministic: the same mesh draws the same way
     }
 
+    @Test
+    fun routeStartsAtThePeerThatHandedUsTheRecordEvenWhenThisPhoneHearsTheVictim() {
+        // Demo table: every phone hears every phone over BLE, but D's data came in through B.
+        val g = MeshGraph.build(
+            you, listOf(item(victimD, sos = true), item(relayB), item(relayC)),
+            listOf(
+                MeshLink(you, victimD, -55, 100, Mode.RESCUER),
+                MeshLink(relayB, relayC, -60, 100, Mode.RELAY),
+                MeshLink(relayC, victimD, -60, 100, Mode.RELAY),
+            ),
+            receivedFrom = mapOf(victimD to relayB),
+            peers = listOf(PeerView(relayB, Mode.RELAY, inRange = true, link = LinkState.CONNECTED, allowed = true)),
+        )
+        assertEquals(listOf(you, relayB, relayC, victimD), g.path(victimD))
+    }
+
+    @Test
+    fun routeKeepsTheFirstHopWhenNothingIsKnownBeyondIt() {
+        val g = MeshGraph.build(you, listOf(item(victimD, sos = true)), emptyList(), mapOf(victimD to relayB), emptyList())
+        assertEquals(listOf(you, relayB, victimD), g.path(victimD))
+    }
+
+    @Test
+    fun aRescuerHeardOverBluetoothIsDrawnAsARescuer() {
+        val g = MeshGraph.build(you, emptyList(), listOf(MeshLink(you, stranger, -70, 1, Mode.RESCUER, Mode.RESCUER)), emptyMap(), emptyList())
+        assertEquals(GraphKind.RESCUER, g.node(stranger)?.kind)
+    }
+
+    @Test
+    fun layoutKeyIgnoresSmallSignalJitter() {
+        fun heard(rssi: Int) = MeshGraph.build(you, emptyList(), listOf(MeshLink(you, relayB, rssi, 1, Mode.RESCUER)), emptyMap(), emptyList())
+        assertEquals(heard(-61).layoutKey, heard(-64).layoutKey)
+        assertTrue(heard(-61).layoutKey != heard(-85).layoutKey)
+    }
+
     private fun item(id: NodeId, sos: Boolean = false, name: String? = null) = VictimItem(
         nodeId = id, createdAt = if (sos) 1 else 0, recordVersion = 1, isSos = sos, score = 0, basePriority = 0,
         tags = emptyList(), profile = name?.let { ProfileV1.builder().displayName(it).build() }, hasProfile = name != null,
