@@ -360,6 +360,22 @@ input  = for each record sorted by nodeId (unsigned): nodeId ‖ version(i64 LE)
 dataHash = SHA-256(input)[0..4)
 ```
 
+### 9.5 Transport robustness (Nearby edge cases)
+
+- **Data before `onConnectionResult`:** the peer may send its first frame as soon as *its* side finishes the
+  handshake, before our `CONNECTED` callback has run. Accept payloads from endpoints whose handshake is still in
+  progress (known from `onConnectionInitiated`); do not drop them.
+- **One phone, several endpointIds:** the same device can be discovered under more than one `endpointId`.
+  Key peers by `nodeId` (from `endpointInfo`) and never open a second connection to a `nodeId` that is
+  already connected or connecting.
+- **Retries:** if `requestConnection` fails or a connection drops, retry with backoff 3 s, 6 s, 9 s … capped at
+  30 s, for as long as the endpoint stays discovered. Reset the counter on success; cancel pending retries in
+  `onEndpointLost`.
+- **Idempotent start:** `STATUS_ALREADY_ADVERTISING`, `STATUS_ALREADY_DISCOVERING` and
+  `STATUS_ALREADY_CONNECTED_TO_ENDPOINT` are not errors. Ignore them.
+- **Ownership:** `NearbyTransport` and the BLE advertiser/scanner live in `NodeService`, never in an Activity or
+  ViewModel. Swiping the app out of Recents must not stop relaying or the beacon. The UI only observes state.
+
 ---
 
 ## 10. Hot/cold finder (rescuer)
@@ -562,6 +578,7 @@ Disturb is not bypassed in the MVP.
 |---|---|---|
 | Round-trip for every encoder, golden hex vectors | `protocol/src/test` (vectors in `src/test/resources/vectors.json`) | `cd protocol && ./gradlew test` |
 | Gossip diff, PeerPolicy, ModeController rules, RssiFilter | `android/app/src/test` (pure JVM, fake transport) | `cd android && ./gradlew test` |
+| Multi-hop scenarios on simulated phones (`InMemoryMesh`, see PLAN) | `android/app/src/test/.../mesh` | `cd android && ./gradlew test` |
 | Upsert/out-of-order rules, status monotonicity, API | `backend/src/test` | `cd backend && ./gradlew test` |
 
 `docs/test-vectors.md` lists the golden vectors in human-readable form and must match `vectors.json`.
@@ -573,6 +590,8 @@ Must-have test cases:
 - position encode/decode near a cell boundary and at lat 54°;
 - record with a tampered byte fails validation;
 - command for another `targetCreatedAt` is ignored;
+- chain A–B–C–D (in memory): A's record reaches D, D's `DOWNLOADED` reaches A, no record or command loops forever;
+- duplicate endpoint for the same `nodeId` does not create a second session;
 - `BEACON_ONLY` is not entered while a relayed SOS record is still not downloaded;
 - sync with an older `recordVersion` does not overwrite;
 - `PATCH` backwards returns `409`.

@@ -42,13 +42,34 @@ class ModeController { val mode: StateFlow<Mode>; fun onSos(); fun onRelay(); fu
 interface MeshTransport { fun start(self: NodeId, mode: Mode); fun stop(); val peers: StateFlow<Set<NodeId>> }
 ```
 
+## Mesh without radios: `InMemoryMesh` (owner: C)
+
+Nearby on real phones is slow to debug: connections take seconds, logs live on four devices. So the gossip
+logic is developed and tested **in memory first**, and Nearby is only the last adapter.
+
+- `MeshTransport` (the interface above) gets a second implementation, `InMemoryTransport`. An `InMemoryMesh`
+  object wires several simulated nodes with an explicit link list, for example `link(A, B); link(B, C); link(C, D)`,
+  and delivers frames between linked nodes synchronously (or with a controllable delay).
+- Each simulated node is the real `GossipSession` + `PeerPolicy` + `ModeController` + an in-memory `NodeStore`.
+  Only the radio is fake.
+- Helpers: `unlink(A, B)` (a peer walks away), `link(...)` later (store-and-forward across a gap),
+  `duplicateEndpoint(B)` (the same `nodeId` under a second endpoint), `dropNextFrame(...)`.
+- Scenarios to cover (also listed in SPEC §18):
+  1. A–B–C–D chain: A's SOS record reaches D.
+  2. D's `DOWNLOADED` reaches A over 3 hops; A enters `BEACON_ONLY` only when its held SOS records are all downloaded.
+  3. Gap: A meets B, they separate, B meets C — C receives A's record.
+  4. Duplicate endpoint for one `nodeId` → one session, not two.
+  5. Tampered record from a peer is rejected and not forwarded.
+  6. Nothing loops: after the network converges, all `dataHash` values are equal and no frames are sent.
+- These run in `cd android && ./gradlew test` in seconds. Do not merge a gossip change while any scenario is red.
+
 ## Timeline
 
 | Time | A — Core | B — Radio | C — Mesh | D — HQ & integration |
 |---|---|---|---|---|
 | **14:30–16:00** | `/protocol` skeleton: LeWriter/Reader, Beacon, Position, Priority + tests | **Spike app** on all 4 phones: 27-byte non-connectable advertising + filtered scan + Nearby running together. Fill the device table | Nearby hello-world on 2 phones: discover, connect, send bytes, tie-break | Android skeleton (Compose, nav, role choice, short id in corner, settings) pushed by **15:15**; Spring skeleton + H2 |
 | **16:00** | **Checkpoint 1 (15 min, all):** spike results → 27 B or fallback 24 B; freeze SPEC v1; agree interfaces | | | |
-| **16:00–20:00** | NodeRecord, Command, GossipFrame, DataHash + vectors; `generateKeys`; Tink wrappers (local AEAD, node Ed25519, HPKE); profile form + consent + encrypted storage | BeaconAdvertiser (AdvertisingSet), BeaconScanner, PositionCapture at SOS; BLE section of the debug screen | GossipSession on fake NodeStore (unit tests for the diff); NearbyTransport + PeerPolicy; NodeService + ModeController | `/api/sync`, `/api/victims`, `PATCH`, SSE + tests; dashboard list + map |
+| **16:00–20:00** | NodeRecord, Command, GossipFrame, DataHash + vectors; `generateKeys`; Tink wrappers (local AEAD, node Ed25519, HPKE); profile form + consent + encrypted storage | BeaconAdvertiser (AdvertisingSet), BeaconScanner, PositionCapture at SOS; BLE section of the debug screen | `InMemoryMesh` harness first (below), then GossipSession on it; NearbyTransport + PeerPolicy with SPEC §9.5 edge cases; NodeService owns Nearby + BLE | `/api/sync`, `/api/victims`, `PATCH`, SSE + tests; dashboard list + map |
 | **20:00** | **M1:** 2 phones — civilian SOS → signed record gossiped → rescuer phone shows it; beacon RSSI visible in debug. Dinner | | | |
 | **20:00–00:00** | Room NodeStore; rescuer bundle import; decrypt; CommandSigner | Finder screen (pipeline §10, colours, beeps, arrow); rescuer beacon + 100 ms boost in BEACON_ONLY | Command propagation + BEACON_ONLY rule; demo allow-list; 3-hop test | Rescuer victim list (decrypt via A); HqClient sync; dashboard live via SSE |
 | **00:00** | **M2:** `A → B → C → D` with allow-list; DOWNLOADED reaches A over 2 hops; finder works; victim on dashboard | | | |
