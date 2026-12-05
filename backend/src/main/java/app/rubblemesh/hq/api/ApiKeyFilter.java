@@ -7,18 +7,26 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Every {@code /api/**} call needs the shared key (SPEC §13): header {@code X-Api-Key}, or query parameter
- * {@code key} because the browser's EventSource cannot send headers. Static dashboard files are public.
+ * Every API call needs the shared key (SPEC §13): header {@code X-Api-Key}, or query parameter {@code key} because
+ * the browser's EventSource cannot send headers.
+ * <p>
+ * Fail-closed: only the dashboard's own files are public, matched exactly. A prefix check such as
+ * {@code startsWith("/api/")} is not enough, because Spring drops {@code ;params} from path segments when it maps a
+ * request, so {@code /api;x/victims} would reach the controller without a key.
  */
 @Component
 public class ApiKeyFilter extends OncePerRequestFilter {
     public static final String HEADER = "X-Api-Key";
+
+    private static final Set<String> PUBLIC_PATHS =
+            Set.of("/", "/index.html", "/app.js", "/style.css", "/favicon.ico");
 
     private final byte[] expected;
 
@@ -28,7 +36,7 @@ public class ApiKeyFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !request.getRequestURI().startsWith("/api/");
+        return PUBLIC_PATHS.contains(request.getRequestURI());
     }
 
     @Override

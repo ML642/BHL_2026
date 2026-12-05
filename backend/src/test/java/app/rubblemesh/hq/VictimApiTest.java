@@ -59,6 +59,23 @@ class VictimApiTest {
         mvc.perform(get("/api/victims").param("key", KEY)).andExpect(status().isOk());
     }
 
+    /** Spring drops ";params" from path segments when it maps a request, so they must not skip the key check. */
+    @Test
+    void pathParametersDoNotBypassTheApiKey() throws Exception {
+        mvc.perform(get("/api;x=1/victims")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api;/victims")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api;x/sync").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"rescuerId\":\"a1b2c3d4e5f6\",\"sentAt\":1,\"victims\":[]}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void dashboardFilesArePublic() throws Exception {
+        mvc.perform(get("/index.html")).andExpect(status().isOk());
+        mvc.perform(get("/app.js")).andExpect(status().isOk());
+        mvc.perform(get("/style.css")).andExpect(status().isOk());
+    }
+
     @Test
     void newVictimStartsDetectedWithKnownTagsOnly() throws Exception {
         sync("000000000001", 100, 3, 50, -70).andExpect(status().isOk()).andExpect(jsonPath("$.accepted").value(1));

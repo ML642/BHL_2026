@@ -41,6 +41,19 @@ class NodeRulesTest {
     }
 
     @Test
+    fun cancelAfterTheFiveSecondWindowIsIgnored() {
+        controller.onSos()
+        now += ModeController.CANCEL_WINDOW_S
+        assertTrue("last second of the window still cancels", controller.onCancel())
+        assertEquals(Mode.IDLE, controller.mode)
+
+        controller.onSos()
+        now += ModeController.CANCEL_WINDOW_S + 1
+        assertFalse("a stray tap later must not end a live SOS", controller.onCancel())
+        assertEquals(Mode.SOS, controller.mode)
+    }
+
+    @Test
     fun relayOnlyFromIdleAndRescuedStopsTheSiren() {
         controller.onSos()
         controller.onRelay()
