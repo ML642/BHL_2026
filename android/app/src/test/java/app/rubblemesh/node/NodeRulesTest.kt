@@ -41,6 +41,19 @@ class NodeRulesTest {
     }
 
     @Test
+    fun cancelAfterTheFiveSecondWindowIsIgnored() {
+        controller.onSos()
+        now += ModeController.CANCEL_WINDOW_S
+        assertTrue("last second of the window still cancels", controller.onCancel())
+        assertEquals(Mode.IDLE, controller.mode)
+
+        controller.onSos()
+        now += ModeController.CANCEL_WINDOW_S + 1
+        assertFalse("a stray tap later must not end a live SOS", controller.onCancel())
+        assertEquals(Mode.SOS, controller.mode)
+    }
+
+    @Test
     fun relayOnlyFromIdleAndRescuedStopsTheSiren() {
         controller.onSos()
         controller.onRelay()
@@ -146,10 +159,22 @@ class NodeRulesTest {
             val id = NodeId.fromHex("%012x".format(i))
             id to BeaconSighting(Beacon.builder(id, Mode.RELAY).build(), -50 - i, if (i == 1) now - 70_000 else now - 1_000, 0)
         }
-        val picked = NeighbourSelector.select(sightings, now)
+        val picked = NeighbourSelector.select(sightings, nowElapsedMs = now)
         assertEquals(Neighbour.MAX_COUNT, picked.size)
         assertEquals("stale node 1 dropped, node 2 is the strongest", NodeId.fromHex("%012x".format(2)), picked.first().nodeId)
         assertEquals(picked.sortedByDescending { it.rssi }, picked)
+    }
+
+    @Test
+    fun demoTopologyReportsOnlyAllowListedNeighbours() {
+        val now = 100_000L
+        val allowed = NodeId.fromHex("0000000000b1")
+        val other = NodeId.fromHex("0000000000c1")
+        val sightings = listOf(allowed, other).associateWith {
+            BeaconSighting(Beacon.builder(it, Mode.RELAY).build(), -60, now - 1_000, 0)
+        }
+        assertEquals(listOf(allowed), NeighbourSelector.select(sightings, setOf(allowed), now).map { it.nodeId })
+        assertEquals(2, NeighbourSelector.select(sightings, allowList = null, nowElapsedMs = now).size)
     }
 
     @Test

@@ -69,7 +69,9 @@ fun MeshGraphScreen(
 ) {
     var selected by remember { mutableStateOf<NodeId?>(null) }
     var points by remember { mutableStateOf<Map<NodeId, GraphPoint>>(emptyMap()) }
-    LaunchedEffect(graph) {
+    // Off the main thread, and only when the structure changes (not on every RSSI reading). Until it finishes the
+    // canvas draws what already has a position: a phone that just appeared shows up a moment later.
+    LaunchedEffect(graph.layoutKey) {
         val seed = points
         points = withContext(Dispatchers.Default) { GraphLayout.relax(graph, seed) }
     }
@@ -133,15 +135,15 @@ private fun GraphCanvas(
                 }
             },
     ) {
-        fun at(id: NodeId) = points[id]?.let(fit::toScreen)
-        graph.edges.filter { setOf(it.a, it.b) in onPath }.forEach {
-            val a = at(it.a) ?: return@forEach
-            val b = at(it.b) ?: return@forEach
-            drawLine(Palette.Blue, a, b, strokeWidth = 10.dp.toPx(), cap = StrokeCap.Round)
+        fun at(id: NodeId): Offset? = points[id]?.let(fit::toScreen)
+        // The layout runs in the background, so the graph can hold a phone it has not placed yet: skip it this frame.
+        val placed = graph.edges.filter { it.a in points && it.b in points }
+        placed.filter { setOf(it.a, it.b) in onPath }.forEach {
+            drawLine(Palette.Blue, at(it.a)!!, at(it.b)!!, strokeWidth = 10.dp.toPx(), cap = StrokeCap.Round)
         }
-        graph.edges.forEach { e ->
-            val a = at(e.a) ?: return@forEach
-            val b = at(e.b) ?: return@forEach
+        placed.forEach { e ->
+            val a = at(e.a)!!
+            val b = at(e.b)!!
             val dashed = if (e.meshLink) null else PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 6.dp.toPx()))
             val color = if (e.meshLink) Palette.Ink else Palette.Muted
             drawLine(color, a, b, strokeWidth = (if (e.meshLink) 3 else 2).dp.toPx(), pathEffect = dashed)

@@ -59,7 +59,10 @@ class AppSettings(context: Context) {
     }
 
     fun setAutoRelay(on: Boolean) {
-        prefs.edit { putBoolean(KEY_AUTO_RELAY, on) }
+        prefs.edit {
+            putBoolean(KEY_AUTO_RELAY, on)
+            if (on) putLong(KEY_AUTO_RELAY_SNOOZE, 0)
+        }
         _autoRelay.value = on
     }
 

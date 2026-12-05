@@ -34,9 +34,18 @@ class MeshLinksTest {
         assertEquals(
             listOf(
                 MeshLink(signer.nodeId, far, -80, 1_764_939_512L, Mode.RELAY),
-                MeshLink(rescuer, signer.nodeId, -62, 1_764_939_600L, Mode.RESCUER),
+                MeshLink(rescuer, signer.nodeId, -62, 1_764_939_600L, Mode.RESCUER, Mode.RELAY),
             ),
             links,
         )
+    }
+
+    @Test
+    fun demoTopologyKeepsOnlyAllowListedPhonesTheRescuerHears() {
+        val now = 1_000_000L
+        val near = NodeId.fromHex("bbbbbbbbbbbb")
+        val sightings = listOf(near, far).associateWith { BeaconSighting(Beacon.builder(it, Mode.RELAY).build(), -60, now, 0) }
+        val links = MeshLinks.collect(emptyList(), sightings, rescuer, now, allowList = setOf(near))
+        assertEquals(listOf(near), links.map { it.to })
     }
 }

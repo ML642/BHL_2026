@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,8 +16,12 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Every {@code /api/**} call needs the shared key (SPEC §13): header {@code X-Api-Key}, or query parameter
- * {@code key} because the browser's EventSource cannot send headers. Static dashboard files are public.
+ * Every API call needs the shared key (SPEC §13): header {@code X-Api-Key}, or query parameter {@code key} because
+ * the browser's EventSource cannot send headers.
+ * <p>
+ * Fail-closed: only the dashboard's own files are public, matched exactly. A prefix check such as
+ * {@code startsWith("/api/")} is not enough, because Spring drops {@code ;params} from path segments when it maps a
+ * request, so {@code /api;x/victims} would reach the controller without a key.
  */
 @Component
 public class ApiKeyFilter extends OncePerRequestFilter {
@@ -26,6 +31,9 @@ public class ApiKeyFilter extends OncePerRequestFilter {
 
     private static final Logger LOG = LoggerFactory.getLogger(ApiKeyFilter.class);
 
+    private static final Set<String> PUBLIC_PATHS =
+            Set.of("/", "/index.html", "/app.js", "/style.css", "/favicon.ico");
+
     private final byte[] expected;
 
     public ApiKeyFilter(@Value("${rm.api-key}") String apiKey) {
@@ -34,22 +42,10 @@ public class ApiKeyFilter extends OncePerRequestFilter {
         this.expected = apiKey.getBytes(StandardCharsets.UTF_8);
     }
 
-    /**
-     * Decides by the container-normalized path, not by {@code getRequestURI()}: the raw URI keeps path parameters
-     * and dot segments, so {@code /api;x/victims} would skip the check while Spring still routes it to the API.
-     */
+    /** Only an exact dashboard file is public; any other URI, odd spellings included, needs the key. */
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !isApiPath(normalizedPath(request));
-    }
-
-    static boolean isApiPath(String path) {
-        return path.equals("/api") || path.startsWith("/api/");
-    }
-
-    private static String normalizedPath(HttpServletRequest request) {
-        String pathInfo = request.getPathInfo();
-        return request.getServletPath() + (pathInfo == null ? "" : pathInfo);
+        return PUBLIC_PATHS.contains(request.getRequestURI());
     }
 
     @Override

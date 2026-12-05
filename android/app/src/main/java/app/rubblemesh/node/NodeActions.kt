@@ -64,6 +64,8 @@ class NodeActions(private val app: Context, private val graph: AppGraph) {
     private fun abortAutoRelay(context: Context) {
         graph.autoRelay.suppressSnoozeOnce()
         graph.modeController.onRescued()
+        // onRescued() above sets the 30-min user snooze; replace it with a short cooldown since the owner did not stop it.
+        graph.settings.autoRelaySnoozedUntilMs = System.currentTimeMillis() + AUTO_RELAY_RETRY_COOLDOWN_MS
         Alerts.show(
             context, Alerts.TAP_TO_RELAY_ID, "Someone nearby needs help", "Tap to relay their SOS to rescuers",
             openApp(context, MainActivity.ACTION_START_RELAY, MainActivity.START_RELAY_ALIAS),
@@ -131,5 +133,9 @@ class NodeActions(private val app: Context, private val graph: AppGraph) {
     private fun openApp(context: Context, action: String?, component: String = MainActivity::class.java.name): PendingIntent {
         val intent = Intent().setClassName(context, component).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return PendingIntent.getActivity(context, action.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private companion object {
+        const val AUTO_RELAY_RETRY_COOLDOWN_MS = 60_000L
     }
 }

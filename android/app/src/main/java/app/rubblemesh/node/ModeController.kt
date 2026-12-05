@@ -82,12 +82,18 @@ class ModeController(
         return true
     }
 
-    /** Cancel during the 5-s countdown. */
-    fun onCancel() {
-        if (mode != Mode.SOS) return
+    /**
+     * Cancel during the 5-s countdown only (SPEC §15.2). Later the owner leaves SOS with "I'm rescued" (hold 2 s);
+     * a stray tap on a re-shown Cancel button must never end a live SOS.
+     * @return false when there is no SOS or its cancel window has passed.
+     */
+    fun onCancel(): Boolean {
+        val s = own.state.value
+        if (s.mode != Mode.SOS || nowSeconds() - s.createdAt > CANCEL_WINDOW_S) return false
         siren.stop()
         own.update { OwnState(Mode.IDLE) }
         log("SOS cancelled")
+        return true
     }
 
     fun onRescued() {
@@ -140,9 +146,12 @@ class ModeController(
         }
     }
 
-    private companion object {
+    companion object {
+        /** Seconds after the SOS trigger during which Cancel works (SPEC §15.2). */
+        const val CANCEL_WINDOW_S = 5L
+
         /** An SOS up to 5 min after the shaking belongs to it; a manual SOS pressed during the shaking too. */
-        const val HEIGHT_WINDOW_S = 300L
-        const val HEIGHT_EARLY_S = 30L
+        private const val HEIGHT_WINDOW_S = 300L
+        private const val HEIGHT_EARLY_S = 30L
     }
 }

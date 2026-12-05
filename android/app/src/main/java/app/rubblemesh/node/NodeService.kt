@@ -136,7 +136,10 @@ class NodeService : Service() {
             .launchIn(scope)
 
         // Neighbours for the HQ graph: only a change in WHO we hear re-signs the record, never RSSI jitter (SPEC §7).
-        combine(graph.sightings.sightings, minuteTicks()) { s, _ -> NeighbourSelector.select(s) }
+        // With demo topology on, only allow-listed phones count (SPEC §16).
+        combine(graph.sightings.sightings, graph.settings.linkAllowList, minuteTicks()) { s, allow, _ ->
+            NeighbourSelector.select(s, allow)
+        }
             .distinctUntilChanged { a, b -> a.map { it.nodeId }.toSet() == b.map { it.nodeId }.toSet() }
             .debounce(NEIGHBOUR_DEBOUNCE_MS)
             .onEach { neighbours.value = it }
@@ -261,19 +264,19 @@ class NodeService : Service() {
         }
     }
 
-    /** Bluetooth switched back on after SOS: restart beacon and scan now instead of waiting for a mode change. */
+    /** Bluetooth switched back on after SOS: restart beacon, scan and mesh instead of waiting for a mode change. */
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
                 BluetoothAdapter.STATE_OFF -> {
                     scanner.onBluetoothOff()
                     advertiser.stop()
-                    transport.stop()
+                    if (transport.isRunning) transport.stop()
                 }
-                BluetoothAdapter.STATE_ON -> if (plan != null) {
+                BluetoothAdapter.STATE_ON -> plan?.let { active ->
                     scanner.retry()
                     updateBeacon(graph.ownState.state.value, battery.value, graph.store.dataHashHex.value)
-                    if (plan?.mesh == true && !transport.isRunning) transport.start(graph.ownState.state.value.mode)
+                    if (active.mesh && !transport.isRunning) transport.start(graph.modeController.mode)
                 }
             }
         }
