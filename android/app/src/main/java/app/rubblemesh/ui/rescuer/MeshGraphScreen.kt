@@ -69,7 +69,9 @@ fun MeshGraphScreen(
 ) {
     var selected by remember { mutableStateOf<NodeId?>(null) }
     var points by remember { mutableStateOf<Map<NodeId, GraphPoint>>(emptyMap()) }
-    LaunchedEffect(graph) {
+    // Off the main thread, and only when the structure changes (not on every RSSI reading). Until it finishes the
+    // canvas draws what already has a position: a phone that just appeared shows up a moment later.
+    LaunchedEffect(graph.layoutKey) {
         val seed = points
         points = withContext(Dispatchers.Default) { GraphLayout.relax(graph, seed) }
     }
@@ -133,18 +135,22 @@ private fun GraphCanvas(
                 }
             },
     ) {
-        fun at(id: NodeId) = fit.toScreen(points.getValue(id))
-        graph.edges.filter { setOf(it.a, it.b) in onPath }.forEach {
-            drawLine(Palette.Blue, at(it.a), at(it.b), strokeWidth = 10.dp.toPx(), cap = StrokeCap.Round)
+        fun at(id: NodeId): Offset? = points[id]?.let(fit::toScreen)
+        // The layout runs in the background, so the graph can hold a phone it has not placed yet: skip it this frame.
+        val placed = graph.edges.filter { it.a in points && it.b in points }
+        placed.filter { setOf(it.a, it.b) in onPath }.forEach {
+            drawLine(Palette.Blue, at(it.a)!!, at(it.b)!!, strokeWidth = 10.dp.toPx(), cap = StrokeCap.Round)
         }
-        graph.edges.forEach { e ->
+        placed.forEach { e ->
+            val a = at(e.a)!!
+            val b = at(e.b)!!
             val dashed = if (e.meshLink) null else PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 6.dp.toPx()))
             val color = if (e.meshLink) Palette.Ink else Palette.Muted
-            drawLine(color, at(e.a), at(e.b), strokeWidth = (if (e.meshLink) 3 else 2).dp.toPx(), pathEffect = dashed)
-            e.rssi?.let { tag(measurer, "$it", (at(e.a) + at(e.b)) / 2f, 12, Palette.Muted, FontWeight.Normal) }
+            drawLine(color, a, b, strokeWidth = (if (e.meshLink) 3 else 2).dp.toPx(), pathEffect = dashed)
+            e.rssi?.let { tag(measurer, "$it", (a + b) / 2f, 12, Palette.Muted, FontWeight.Normal) }
         }
         graph.nodes.forEach { n ->
-            val c = at(n.id)
+            val c = at(n.id) ?: return@forEach
             val r = (if (n.kind == GraphKind.SELF || n.kind == GraphKind.VICTIM) 18 else 14).dp.toPx()
             if (n.id == selected) drawCircle(Palette.Ink, r + 6.dp.toPx(), c, style = Stroke(3.dp.toPx()))
             drawCircle(nodeColor(n), r, c)

@@ -470,7 +470,8 @@ Tags derived from the profile (sent to HQ instead of the profile):
 - **Mesh graph:** who is connected through whom. This phone in the centre; victims red (green once downloaded),
   relays grey, rescuers blue. Solid edge = a Nearby link of this phone (open now, or a record arrived over it);
   dashed edge = BLE hearing from the nodes' signed neighbour lists and this phone's own scan, labelled in dBm.
-  Tap a node to highlight the shortest route to it (mesh links first). Labels show the decrypted name
+  Tap a node to highlight the route its data took: a direct Nearby peer is one hop; otherwise the route starts at
+  the peer that handed us its record (`receivedFrom`) and continues along BLE hearing from there. Labels show the decrypted name
   (`displayName`) or the short id; a "Show names" switch toggles them. Names stay in memory on this phone only.
 - **Sync to HQ:** a button, plus automatic syncs while on duty: when the network becomes available
   (ConnectivityManager callback), when the mesh brings news (at most every 10 s), and every 10 s while the app
@@ -657,6 +658,9 @@ Disturb is not bypassed in the MVP.
 - Every screen shows the phone's own short id in large type in the top-right corner, so the team can set up the
   topology fast.
 - Demo topology: `A ↔ B ↔ C ↔ D`. A is not allow-listed on D and vice versa.
+- With demo mode on, the BLE neighbours a node reports in its record (§7), and the rescuer phone's own sightings in
+  `links` (§13.1), are limited to allow-listed phones, so the mesh graphs show the simulated topology rather than
+  every phone on the demo table. The beacon, finder and victim list are not filtered.
 - The rescuer card shows "via <short id>" from `receivedFrom`.
 - A debug screen (behind a long-press on the short id) lists BLE sightings (short id, mode, RSSI), Nearby connections,
   record and command counts, and invalid-record counts.
