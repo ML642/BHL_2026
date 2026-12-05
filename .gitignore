@@ -11,3 +11,6 @@ local.properties
 .idea/
 *.iml
 .DS_Store
+
+# Local usage notes, not published
+docs/USAGE.md
