@@ -66,6 +66,7 @@ class NodeService : Service() {
     private val rescuerNearby = MutableStateFlow(false)
     private var rescuerTimeout: Job? = null
     private var retireJob: Job? = null
+    private var meshStopJob: Job? = null
     private var plan: RadioPlan? = null
     private var started = false
 
@@ -100,6 +101,7 @@ class NodeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!started) return START_NOT_STICKY
         if (intent?.action == ACTION_STOP) {
             if (graph.modeController.mode == Mode.RESCUER) graph.modeController.onRescuerDuty(false)
             else graph.modeController.onRescued()
@@ -159,6 +161,9 @@ class NodeService : Service() {
             }
             .launchIn(scope)
 
+        // New rescuer commands bypass reconnect cooldown (SPEC §8.2).
+        graph.store.commands.drop(1).onEach { transport.retryNow() }.launchIn(scope)
+
         graph.settings.linkAllowList.drop(1).onEach { transport.onAllowListChanged() }.launchIn(scope)
         transport.peerViews.onEach { graph.meshPeers.value = it }.launchIn(scope)
         graph.sightings.lastRescuerSeenMs.drop(1).onEach(::onRescuerSeen).launchIn(scope)
@@ -175,9 +180,19 @@ class NodeService : Service() {
         val previous = plan
         plan = next
         scanner.apply(next.scan)
-        if (next.mesh && !transport.isRunning) transport.start(mode)
-        if (next.mesh) transport.updateMode(mode)
-        if (!next.mesh && transport.isRunning) transport.stop()
+        if (next.mesh) {
+            meshStopJob?.cancel()
+            meshStopJob = null
+            if (!transport.isRunning) transport.start(mode)
+            transport.updateMode(mode)
+        } else if (transport.isRunning && meshStopJob == null) {
+            // Brief grace window so in-flight DOWNLOADED commands and our BEACON_ONLY record finish transmitting.
+            meshStopJob = scope.launch {
+                delay(BEACON_ONLY_LINGER_MS)
+                meshStopJob = null
+                if (plan?.mesh != true && transport.isRunning) transport.stop()
+            }
+        }
         if (next.advertise == null) advertiser.stop()
         if (previous?.advertise != next.advertise) updateBeacon(graph.ownState.state.value, battery.value, graph.store.dataHashHex.value)
     }
@@ -188,6 +203,8 @@ class NodeService : Service() {
      */
     private fun retire() {
         if (retireJob != null) return
+        meshStopJob?.cancel()
+        meshStopJob = null
         plan = null
         advertiser.stop()
         scanner.stop()
@@ -302,6 +319,7 @@ class NodeService : Service() {
         private const val HASH_DEBOUNCE_MS = 5_000L
         private const val NEIGHBOUR_DEBOUNCE_MS = 10_000L
         private const val RESCUER_WINDOW_MS = 60_000L
+        private const val BEACON_ONLY_LINGER_MS = 1_500L
         private const val RETIRE_LINGER_MS = 15_000L
         private val PUBLISHING_MODES = setOf(Mode.SOS, Mode.RELAY, Mode.BEACON_ONLY)
     }

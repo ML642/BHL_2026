@@ -32,8 +32,9 @@ class PeerPolicyTest {
     }
 
     @Test
-    fun emptyAllowListAllowsEveryone() {
-        assertTrue(policy.allows(emptySet(), big))
+    fun nullAllowListAllowsEveryoneAndEmptyBlocksAll() {
+        assertTrue(policy.allows(null, big))
+        assertFalse(policy.allows(emptySet(), big))
         assertTrue(policy.allows(setOf(big), big))
         assertFalse(policy.allows(setOf(small), big))
     }

@@ -41,7 +41,10 @@ class BeaconAdvertiser(context: Context, private val log: (String) -> Unit) {
         val sameInterval = interval == this.interval && (set != null || starting)
         this.payload = bytes
         if (sameInterval) {
-            set?.setAdvertisingData(data(bytes))
+            set?.let { active ->
+                runCatching { active.setAdvertisingData(data(bytes)) }
+                    .onFailure { log("✗ beacon update failed: ${it.message}") }
+            }
             return
         }
         stop()
@@ -81,7 +84,10 @@ class BeaconAdvertiser(context: Context, private val log: (String) -> Unit) {
                 }
                 set = advertisingSet
                 // The payload may have changed while the set was starting.
-                payload?.takeIf { !it.contentEquals(bytes) }?.let { advertisingSet.setAdvertisingData(data(it)) }
+                payload?.takeIf { !it.contentEquals(bytes) }?.let { latest ->
+                    runCatching { advertisingSet.setAdvertisingData(data(latest)) }
+                        .onFailure { log("✗ beacon update failed: ${it.message}") }
+                }
                 log("beacon on, ${interval.name.lowercase()} interval")
             }
         }
@@ -90,8 +96,8 @@ class BeaconAdvertiser(context: Context, private val log: (String) -> Unit) {
             callback = cb
             starting = true
             this.interval = interval
-        } catch (e: IllegalArgumentException) {
-            // Thrown synchronously when the payload does not fit: see the 24-byte fallback in SPEC §4.1.
+        } catch (e: RuntimeException) {
+            // SecurityException (missing BLUETOOTH_ADVERTISE) or IllegalArgumentException (payload too large).
             log("✗ beacon rejected: ${e.message}")
         }
     }

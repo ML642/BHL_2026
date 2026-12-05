@@ -148,9 +148,13 @@ class GossipEngine(
             } catch (e: MalformedException) {
                 null
             }
-            id?.let(session.peerCommands::add)
             val stored = store.addCommand(bytes, session.peer)
-            if (stored != null) fresh += stored
+            if (stored != null) {
+                id?.let(session.peerCommands::add)
+                fresh += stored
+            } else if (id != null && store.commands.value.any { it.command.id == id }) {
+                session.peerCommands += id
+            }
         }
         if (fresh.isEmpty()) return
         log("← ${session.peer.shortId}: ${fresh.size} new command(s)")

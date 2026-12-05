@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class SightingRegistry(private val self: () -> NodeId) {
     private val latest = HashMap<NodeId, BeaconSighting>()
+    private val publishedAt = HashMap<NodeId, Long>()
 
     private val _sightings = MutableStateFlow<Map<NodeId, BeaconSighting>>(emptyMap())
     val sightings: StateFlow<Map<NodeId, BeaconSighting>> = _sightings.asStateFlow()
@@ -36,7 +37,9 @@ class SightingRegistry(private val self: () -> NodeId) {
         if (s.beacon.mode == Mode.RESCUER) _lastRescuerSeenMs.value = s.elapsedMs
         val previous = latest[node]
         latest[node] = s
-        if (previous == null || s.elapsedMs - previous.elapsedMs >= UI_REFRESH_MS || previous.beacon.mode != s.beacon.mode) {
+        val lastPub = publishedAt[node]
+        if (lastPub == null || s.elapsedMs - lastPub >= UI_REFRESH_MS || previous?.beacon?.mode != s.beacon.mode) {
+            publishedAt[node] = s.elapsedMs
             _sightings.value = HashMap(latest)
         }
     }

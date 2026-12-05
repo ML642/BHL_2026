@@ -20,13 +20,18 @@ public class RescuerService {
     }
 
     /** @return true when the report was well-formed, whether or not it changed anything. */
-    public synchronized boolean report(String rescuerId, long sentAt, RescuerReport report) {
+    public boolean report(String rescuerId, long sentAt, RescuerReport report) {
         RescuerPosition next = sanitize(rescuerId, sentAt, report);
         if (next == null) return false;
-        Optional<RescuerPosition> existing = repository.find(rescuerId);
-        if (existing.isPresent() && existing.get().updatedAt() >= next.updatedAt()) return true;
-        repository.save(next);
-        hub.publishRescuer(next);
+        boolean changed = false;
+        synchronized (this) {
+            Optional<RescuerPosition> existing = repository.find(rescuerId);
+            if (existing.isEmpty() || existing.get().updatedAt() < next.updatedAt()) {
+                repository.save(next);
+                changed = true;
+            }
+        }
+        if (changed) hub.publishRescuer(next);
         return true;
     }
 

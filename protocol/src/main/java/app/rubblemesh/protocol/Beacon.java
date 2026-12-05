@@ -69,7 +69,9 @@ public final class Beacon {
     /** Saturating conversion for {@code minutesSinceTrigger}; 0 when never triggered. */
     public static int minutesSince(long createdAtSeconds, long nowSeconds) {
         if (createdAtSeconds == 0) return 0;
-        long minutes = Math.max(0, (nowSeconds - createdAtSeconds) / 60);
+        long elapsed = (createdAtSeconds < 0 && nowSeconds > Long.MAX_VALUE + createdAtSeconds)
+                ? Long.MAX_VALUE : nowSeconds - createdAtSeconds;
+        long minutes = Math.max(0, elapsed / 60);
         return (int) Math.min(MINUTES_MAX, minutes);
     }
 

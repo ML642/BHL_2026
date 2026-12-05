@@ -148,4 +148,20 @@ class VictimApiTest {
         // base 6 + at least 72 h since 2025-12-05 (capped) → 78
         victims().andExpect(jsonPath("$[?(@.nodeId=='000000000006')].priority").value(78));
     }
+
+    @Test
+    void liveModeAndBatteryFollowNewerOfRecordVersionAndObservedAt() throws Exception {
+        // Retire at recordVersion=10_000_000 ms (10_000 s), observedAt=9_000 s
+        syncVictim("00000000000b", """
+                "recordVersion":5000000,"createdAt":1764939000,"battery":50,"mode":"SOS","basePriority":0,"observedAt":9000""");
+        syncVictim("00000000000b", """
+                "recordVersion":10000000,"createdAt":0,"battery":48,"mode":"IDLE","basePriority":0,"observedAt":9000""");
+        // Newer observation (9500 > 9000) that is STILL older than recordVersion (10_000 s) must not revert IDLE -> SOS
+        syncVictim("00000000000b", """
+                "recordVersion":5000000,"createdAt":1764939000,"battery":49,"mode":"SOS","basePriority":0,"observedAt":9500,"lastRssi":-65""");
+        victims()
+                .andExpect(jsonPath("$[?(@.nodeId=='00000000000b')].mode").value("IDLE"))
+                .andExpect(jsonPath("$[?(@.nodeId=='00000000000b')].battery").value(48))
+                .andExpect(jsonPath("$[?(@.nodeId=='00000000000b')].lastRssi").value(-65));
+    }
 }

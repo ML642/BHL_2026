@@ -84,7 +84,7 @@ public final class Command {
     }
 
     public static Command decode(byte[] bytes) {
-        if (bytes.length != SIZE) throw new MalformedException("command must be " + SIZE + " bytes");
+        if (bytes == null || bytes.length != SIZE) throw new MalformedException("command must be " + SIZE + " bytes");
         LeReader r = new LeReader(bytes);
         int format = r.u8();
         if (format != FORMAT) throw new MalformedException("unknown command format " + format);

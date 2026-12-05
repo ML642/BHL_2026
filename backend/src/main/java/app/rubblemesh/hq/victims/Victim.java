@@ -39,14 +39,29 @@ public record Victim(
         if (!newerRecord && !newerObservation) return this;
 
         boolean newSession = newerRecord && r.createdAt() != 0 && r.createdAt() != createdAt;
-        Victim base = newerRecord
-                ? new Victim(nodeId, r.recordVersion(), r.createdAt(), r.lat(), r.lon(), r.accuracyM(), r.floor(),
-                        r.dhDm(), r.battery(), r.mode(), r.tags(), r.basePriority(), observedAt, lastRssi,
-                        newSession ? Status.DETECTED : status, now)
-                : this;
-        if (!newerObservation) return base;
-        return new Victim(nodeId, base.recordVersion, base.createdAt, base.lat, base.lon, base.accuracyM, base.floor,
-                base.dhDm, r.battery(), r.mode(), base.tags, base.basePriority, r.observedAt(), r.lastRssi(), base.status,
+        long nextRecordVersion = newerRecord ? r.recordVersion() : recordVersion;
+        long nextObservedAt = newerObservation ? r.observedAt() : observedAt;
+        boolean useReportLive = (newerRecord && newerObservation)
+                || (newerRecord && r.recordVersion() / 1000 >= observedAt)
+                || (newerObservation && r.observedAt() >= recordVersion / 1000);
+        int nextBattery = useReportLive ? r.battery() : battery;
+        String nextMode = useReportLive ? r.mode() : mode;
+        return new Victim(
+                nodeId,
+                nextRecordVersion,
+                newerRecord ? r.createdAt() : createdAt,
+                newerRecord ? r.lat() : lat,
+                newerRecord ? r.lon() : lon,
+                newerRecord ? r.accuracyM() : accuracyM,
+                newerRecord ? r.floor() : floor,
+                newerRecord ? r.dhDm() : dhDm,
+                nextBattery,
+                nextMode,
+                newerRecord ? r.tags() : tags,
+                newerRecord ? r.basePriority() : basePriority,
+                nextObservedAt,
+                newerObservation ? r.lastRssi() : lastRssi,
+                newSession ? Status.DETECTED : status,
                 now);
     }
 

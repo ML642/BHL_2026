@@ -47,6 +47,7 @@ class RescuerApiTest {
         sync("200000000001", 200, "{\"lat\":52.24,\"lon\":21.02,\"accuracyM\":null}");
         rescuers()
                 .andExpect(jsonPath("$[?(@.rescuerId=='200000000001')].lat").value(52.24))
+                .andExpect(jsonPath("$[?(@.rescuerId=='200000000001' && @.accuracyM == null)]").isNotEmpty())
                 .andExpect(jsonPath("$[?(@.rescuerId=='200000000001')].updatedAt").value(200));
     }
 

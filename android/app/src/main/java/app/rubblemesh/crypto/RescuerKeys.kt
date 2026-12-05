@@ -25,6 +25,7 @@ import java.util.Base64
 class RescuerKeys(private val localKeys: LocalKeys, private val bundled: BundledKeys) {
     private class Loaded(val decrypt: HybridDecrypt, val commandSigner: Ed25519Signer)
 
+    @Volatile
     private var loaded: Loaded? = localKeys.readEncrypted(FILE)?.let { runCatching { parse(it) }.getOrNull() }
     private val _imported = MutableStateFlow(loaded != null)
     val imported: StateFlow<Boolean> = _imported.asStateFlow()

@@ -69,6 +69,7 @@ public final class ProfileV1 {
     }
 
     public static ProfileV1 decode(byte[] bytes) {
+        if (bytes == null) throw new MalformedException("null profile");
         LeReader r = new LeReader(bytes);
         int version = r.u8();
         if (version != VERSION) throw new MalformedException("unsupported profile version " + version);

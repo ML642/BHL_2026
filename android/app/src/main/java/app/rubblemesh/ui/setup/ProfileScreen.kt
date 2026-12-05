@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,20 +57,20 @@ fun ProfileScreen(
     initial: ProfileV1?,
     onBack: (() -> Unit)?,
     onDebug: () -> Unit,
-    onSave: (ProfileV1, consentAt: Long) -> Unit,
+    onSave: suspend (ProfileV1, consentAt: Long) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(initial?.displayName.orEmpty()) }
-    var birthYear by remember { mutableStateOf(initial?.birthYear?.takeIf { it > 0 }?.toString().orEmpty()) }
-    var adults by remember { mutableStateOf((initial?.adults ?: 1).toString()) }
-    var children by remember { mutableStateOf((initial?.children ?: 0).toString()) }
-    var flags by remember { mutableIntStateOf(initial?.medFlags ?: 0) }
-    var address by remember { mutableStateOf("") }
-    var floor by remember { mutableStateOf(initial?.homeFloor?.takeIf { it != Beacon.FLOOR_UNKNOWN }?.toString().orEmpty()) }
-    var notes by remember { mutableStateOf(initial?.medicalNotes.orEmpty()) }
-    var contact by remember { mutableStateOf(initial?.emergencyContact.orEmpty()) }
-    var consent by remember { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf(initial?.displayName.orEmpty()) }
+    var birthYear by rememberSaveable { mutableStateOf(initial?.birthYear?.takeIf { it > 0 }?.toString().orEmpty()) }
+    var adults by rememberSaveable { mutableStateOf((initial?.adults ?: 1).toString()) }
+    var children by rememberSaveable { mutableStateOf((initial?.children ?: 0).toString()) }
+    var flags by rememberSaveable { mutableIntStateOf(initial?.medFlags ?: 0) }
+    var address by rememberSaveable { mutableStateOf("") }
+    var floor by rememberSaveable { mutableStateOf(initial?.homeFloor?.takeIf { it != Beacon.FLOOR_UNKNOWN }?.toString().orEmpty()) }
+    var notes by rememberSaveable { mutableStateOf(initial?.medicalNotes.orEmpty()) }
+    var contact by rememberSaveable { mutableStateOf(initial?.emergencyContact.orEmpty()) }
+    var consent by rememberSaveable { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
 
     ScreenScaffold("My profile", shortId, onBack = onBack, onDebug = onDebug) {

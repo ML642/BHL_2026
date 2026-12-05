@@ -52,7 +52,7 @@ class NearbyTransport(
     context: Context,
     private val self: NodeId,
     private val listener: LinkListener,
-    private val allowList: StateFlow<Set<NodeId>>,
+    private val allowList: StateFlow<Set<NodeId>?>,
     private val policy: PeerPolicy,
     /** Latest BLE dataHash heard from a peer, used to decide whether rotating a link is worth it. */
     private val peerHash: (NodeId) -> String?,
@@ -139,6 +139,13 @@ class NearbyTransport(
         }
         evaluateAll()
         publish()
+    }
+
+    /** Clears reconnect backoff so urgent new rescuer commands (RING/DOWNLOADED) go out at once (SPEC §8.2). */
+    fun retryNow() {
+        if (!running) return
+        peers.values.forEach { if (it.link == LinkState.NONE) it.retryAt = 0 }
+        evaluateAll()
     }
 
     // ---------------------------------------------------------------- discovery
@@ -354,7 +361,7 @@ class NearbyTransport(
     private fun linkedPeers() = peers.values.filter { it.link == LinkState.CONNECTED }
 
     private fun publish() {
-        val ids = peers.keys + allowList.value
+        val ids = peers.keys + allowList.value.orEmpty()
         _peers.value = ids.sorted().map { id ->
             val peer = peers[id]
             PeerView(id, peer?.mode, peer?.discoveredEndpointId != null, peer?.link ?: LinkState.NONE, allowed(id))

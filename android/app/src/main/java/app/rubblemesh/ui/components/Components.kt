@@ -52,6 +52,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,6 +139,7 @@ private fun TopBar(title: String, shortId: String, onBack: (() -> Unit)?, onDebu
 
 @Composable
 private fun ShortIdBadge(shortId: String, onDebug: () -> Unit) {
+    val latestOnDebug by rememberUpdatedState(onDebug)
     Text(
         shortId,
         style = Numeric,
@@ -147,7 +149,7 @@ private fun ShortIdBadge(shortId: String, onDebug: () -> Unit) {
         modifier = Modifier
             .clip(AppShapes.Pill)
             .background(LocalTone.current.glass)
-            .pointerInput(Unit) { detectTapGestures(onLongPress = { onDebug() }) }
+            .pointerInput(Unit) { detectTapGestures(onLongPress = { latestOnDebug() }) }
             .padding(horizontal = 14.dp, vertical = 6.dp),
     )
 }
@@ -222,6 +224,7 @@ fun Modifier.softGlow(color: Color?, shape: androidx.compose.ui.graphics.Shape, 
 /** Fires [onConfirmed] only after a continuous 2-s press, so it cannot happen by accident (SPEC §2). */
 @Composable
 fun HoldButton(text: String, onConfirmed: () -> Unit) {
+    val latestOnConfirmed by rememberUpdatedState(onConfirmed)
     var pressed by remember { mutableStateOf(false) }
     val progress by animateFloatAsState(
         targetValue = if (pressed) 1f else 0f,
@@ -240,7 +243,7 @@ fun HoldButton(text: String, onConfirmed: () -> Unit) {
                     pressed = true
                     val released = withTimeoutOrNull(HOLD_MS) { tryAwaitRelease() }
                     pressed = false
-                    if (released == null) onConfirmed()
+                    if (released == null) latestOnConfirmed()
                 })
             },
         contentAlignment = Alignment.Center,

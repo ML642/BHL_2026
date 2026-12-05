@@ -3,6 +3,7 @@ package app.rubblemesh.hq.stream;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -22,28 +23,33 @@ public class SseHub {
     }
 
     public void publishVictim(Object victim) {
-        broadcast(SseEmitter.event().name("victim").data(victim));
+        broadcast(() -> SseEmitter.event().name("victim").data(victim));
     }
 
     public void publishLink(Object link) {
-        broadcast(SseEmitter.event().name("link").data(link));
+        broadcast(() -> SseEmitter.event().name("link").data(link));
     }
 
     public void publishRescuer(Object rescuer) {
-        broadcast(SseEmitter.event().name("rescuer").data(rescuer));
+        broadcast(() -> SseEmitter.event().name("rescuer").data(rescuer));
     }
 
     @Scheduled(fixedRate = 15_000)
     public void heartbeat() {
-        broadcast(SseEmitter.event().comment("heartbeat"));
+        broadcast(() -> SseEmitter.event().comment("heartbeat"));
     }
 
-    private void broadcast(SseEmitter.SseEventBuilder event) {
+    private void broadcast(Supplier<SseEmitter.SseEventBuilder> eventFactory) {
         for (SseEmitter emitter : emitters) {
             try {
-                emitter.send(event);
+                emitter.send(eventFactory.get());
             } catch (IOException | IllegalStateException e) {
                 emitters.remove(emitter);
+                try {
+                    emitter.completeWithError(e);
+                } catch (IllegalStateException ignored) {
+                    // Already completed.
+                }
             }
         }
     }

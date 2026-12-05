@@ -58,6 +58,8 @@ class HqSync(
     private var onChange: Job? = null
     /** Main thread only, like [syncNow]. */
     private var rerun = false
+    @Volatile
+    private var onDuty = false
 
     fun syncNow() {
         if (_status.value == SyncStatus.Running) {
@@ -93,8 +95,9 @@ class HqSync(
     fun registerAutoSync(context: Context, changes: Flow<Boolean>) {
         if (onChange == null) {
             onChange = scope.launch {
-                changes.conflate().collect { onDuty ->
-                    if (!onDuty || hqUrl().isBlank()) return@collect
+                changes.conflate().collect { active ->
+                    onDuty = active
+                    if (!active || hqUrl().isBlank()) return@collect
                     syncNow()
                     delay(MIN_INTERVAL_MS)
                 }
@@ -104,7 +107,9 @@ class HqSync(
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                scope.launch { syncNow() }
+                scope.launch {
+                    if (onDuty && hqUrl().isNotBlank()) syncNow()
+                }
             }
         }
         runCatching { cm.registerDefaultNetworkCallback(cb) }.onSuccess { callback = cb }

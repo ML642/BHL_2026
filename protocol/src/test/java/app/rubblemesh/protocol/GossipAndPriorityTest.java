@@ -118,5 +118,17 @@ class GossipAndPriorityTest {
         assertEquals(Priority.MAX_BASE, Priority.base(everything, 2026));
         assertTrue(Priority.compare(10, 5, 9, 1) < 0);
         assertTrue(Priority.compare(10, 1, 10, 5) < 0, "older trigger first on equal score");
+
+        assertEquals(0, Priority.score(8, 0, now, 10), "retired/relay record has priority 0");
+        assertEquals(8 + 72, Priority.score(8, Long.MIN_VALUE, now, 50), "negative createdAt saturates without overflow");
+        assertEquals(0xFFFF, Beacon.minutesSince(Long.MIN_VALUE, now));
+    }
+
+    @Test
+    void oversizedInventoryRejectsEncode() {
+        List<InventoryEntry> many = new ArrayList<>();
+        for (int i = 0; i < 2200; i++) many.add(new InventoryEntry(NODE_A, i));
+        GossipFrame.Inventory inv = new GossipFrame.Inventory(many, Collections.emptyList());
+        assertThrows(IllegalStateException.class, inv::encode);
     }
 }
