@@ -43,7 +43,11 @@ data class PeerView(
  * - Advertises and discovers at once with [Strategy.P2P_CLUSTER]; endpointInfo is the 10-byte [EndpointInfo].
  * - Peers are keyed by [NodeId], never by endpointId: one phone can show up under several endpointIds.
  * - Connection rules come from [PeerPolicy]: tie-break, 20 s fallback, backoff, at most 3 links, allow-list.
- * - Frames that arrive before our own onConnectionResult are buffered, not dropped (SPEC §9.5).
+ * - Frames that arrive before our own onConnectionResult are buffered, not dropped (SPEC §9.5), up to
+ *   [MAX_EARLY_FRAMES]; a peer that sends more before the link is up is dropped.
+ * - Every sent frame is tracked until Nearby reports its transfer; a failed one is reported to the gossip layer,
+ *   which sends it again. [MAX_SEND_FAILURES] failures in a row close the link, so it reconnects and resyncs.
+ * - A failed startAdvertising/startDiscovery is retried with backoff while the mesh runs.
  * - Links stay open after the initial sync (SPEC D13); [LinkListener] gets link up/down and every frame.
  *
  * Every Nearby callback and Task listener runs on the main thread, and so does all state here.
@@ -70,8 +74,11 @@ class NearbyTransport(
         var failures = 0
         var retryAt = 0L
         var rotateCheckPending = false
+        var sendFailures = 0
         val earlyFrames = ArrayList<ByteArray>()
     }
+
+    private class PendingSend(val endpointId: String, val onFailure: () -> Unit)
 
     private val main = Handler(Looper.getMainLooper())
     private val client: ConnectionsClient = Nearby.getConnectionsClient(context.applicationContext)
@@ -79,6 +86,8 @@ class NearbyTransport(
     private var mode = Mode.RELAY
     private val peers = mutableMapOf<NodeId, Peer>()
     private val endpointToNode = mutableMapOf<String, NodeId>()
+    /** Outgoing payloads by payloadId until Nearby reports their transfer. */
+    private val pendingSends = mutableMapOf<Long, PendingSend>()
 
     private val _peers = MutableStateFlow<List<PeerView>>(emptyList())
     val peerViews: StateFlow<List<PeerView>> = _peers.asStateFlow()
@@ -93,10 +102,17 @@ class NearbyTransport(
         this.mode = mode
         log("mesh start as ${self.shortId} (${mode.name})")
         startAdvertising()
+        startDiscovery()
+        publish()
+    }
+
+    private fun startDiscovery(attempt: Int = 0) {
         val discovery = DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
         client.startDiscovery(Protocol.SERVICE_ID, discoveryCallback, discovery)
-            .addOnFailureListener { logFailure("startDiscovery", it) }
-        publish()
+            .addOnFailureListener {
+                logFailure("startDiscovery", it)
+                retryStart(it, attempt) { startDiscovery(attempt + 1) }
+            }
     }
 
     /**
@@ -110,11 +126,24 @@ class NearbyTransport(
         startAdvertising()
     }
 
-    private fun startAdvertising() {
+    private fun startAdvertising(attempt: Int = 0) {
         val info = EndpointInfo(self, mode).encode()
         val advertising = AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
         client.startAdvertising(info, Protocol.SERVICE_ID, lifecycleCallback, advertising)
-            .addOnFailureListener { logFailure("startAdvertising", it) }
+            .addOnFailureListener {
+                logFailure("startAdvertising", it)
+                retryStart(it, attempt) { startAdvertising(attempt + 1) }
+            }
+    }
+
+    /**
+     * A refused start (radio busy, Bluetooth toggling) must not leave an SOS phone invisible until the next mode
+     * change: try again after 5 s, 10 s, … up to once a minute, while the mesh runs.
+     */
+    private fun retryStart(e: Exception, attempt: Int, again: () -> Unit) {
+        if (!running || statusCode(e) in IGNORABLE_STATUS) return
+        val delay = minOf(START_RETRY_MS * (attempt + 1), START_RETRY_CAP_MS)
+        main.postDelayed({ if (running) again() }, delay)
     }
 
     fun stop() {
@@ -127,6 +156,7 @@ class NearbyTransport(
         peers.values.filter { it.link == LinkState.CONNECTED }.forEach { listener.onLinkDown(it.nodeId) }
         peers.clear()
         endpointToNode.clear()
+        pendingSends.clear()
         log("mesh stopped")
         publish()
     }
@@ -292,11 +322,41 @@ class NearbyTransport(
         }
     }
 
-    private fun senderFor(peer: Peer, endpointId: String) = FrameSender { bytes ->
-        if (peer.linkEndpointId != endpointId) return@FrameSender
-        peer.lastActivityAt = now()
-        client.sendPayload(endpointId, Payload.fromBytes(bytes))
-            .addOnFailureListener { logFailure("send to ${peer.nodeId.shortId}", it) }
+    private fun senderFor(peer: Peer, endpointId: String) = object : FrameSender {
+        override fun send(frame: ByteArray, onFailure: () -> Unit) {
+            if (peer.linkEndpointId != endpointId) return
+            peer.lastActivityAt = now()
+            val payload = Payload.fromBytes(frame)
+            pendingSends[payload.id] = PendingSend(endpointId, onFailure)
+            client.sendPayload(endpointId, payload)
+                .addOnFailureListener {
+                    logFailure("send to ${peer.nodeId.shortId}", it)
+                    onSendResult(payload.id, success = false)
+                }
+        }
+
+        override fun close() {
+            if (peer.linkEndpointId != endpointId) return
+            client.disconnectFromEndpoint(endpointId)
+            endLink(peer, failed = true)
+        }
+    }
+
+    /** Called once per outgoing payload: success resets the failure streak, failure reports the lost frame. */
+    private fun onSendResult(payloadId: Long, success: Boolean) {
+        val pending = pendingSends.remove(payloadId) ?: return
+        val peer = peerForLink(pending.endpointId) ?: return
+        if (success) {
+            peer.sendFailures = 0
+            return
+        }
+        if (++peer.sendFailures >= MAX_SEND_FAILURES) {
+            log("✗ ${peer.nodeId.shortId}: $MAX_SEND_FAILURES sends failed in a row, reconnecting")
+            client.disconnectFromEndpoint(pending.endpointId)
+            endLink(peer, failed = true)
+            return
+        }
+        pending.onFailure()
     }
 
     private val payloadCallback = object : PayloadCallback() {
@@ -307,12 +367,29 @@ class NearbyTransport(
             peer.lastActivityAt = now()
             when (peer.link) {
                 LinkState.CONNECTED -> listener.onFrame(peer.nodeId, bytes)
-                LinkState.CONNECTING -> peer.earlyFrames += bytes
+                LinkState.CONNECTING -> bufferEarly(peer, endpointId, bytes)
                 LinkState.NONE -> Unit
             }
         }
 
-        override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) = Unit
+        override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
+            when (update.status) {
+                PayloadTransferUpdate.Status.SUCCESS -> onSendResult(update.payloadId, success = true)
+                PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED ->
+                    onSendResult(update.payloadId, success = false)
+                else -> Unit
+            }
+        }
+    }
+
+    private fun bufferEarly(peer: Peer, endpointId: String, bytes: ByteArray) {
+        if (peer.earlyFrames.size < MAX_EARLY_FRAMES) {
+            peer.earlyFrames += bytes
+            return
+        }
+        log("✗ ${peer.nodeId.shortId}: too many frames before the link is up, dropping it")
+        client.disconnectFromEndpoint(endpointId)
+        endLink(peer, failed = true)
     }
 
     private fun beginLink(peer: Peer, endpointId: String) {
@@ -336,8 +413,10 @@ class NearbyTransport(
      */
     private fun endLink(peer: Peer, failed: Boolean) {
         if (peer.link == LinkState.CONNECTED) listener.onLinkDown(peer.nodeId)
+        peer.linkEndpointId?.let(::forgetSends)
         peer.link = LinkState.NONE
         peer.linkEndpointId = null
+        peer.sendFailures = 0
         peer.earlyFrames.clear()
         if (failed) peer.failures++
         peer.retryAt = now() + policy.retryDelay(if (failed) peer.failures else 0)
@@ -351,10 +430,17 @@ class NearbyTransport(
     private fun disconnect(peer: Peer) {
         peer.linkEndpointId?.let(client::disconnectFromEndpoint)
         if (peer.link == LinkState.CONNECTED) listener.onLinkDown(peer.nodeId)
+        peer.linkEndpointId?.let(::forgetSends)
         peer.link = LinkState.NONE
         peer.linkEndpointId = null
+        peer.sendFailures = 0
         peer.retryAt = now() + policy.retryDelay(0)
         forgetIfIdle(peer)
+    }
+
+    /** The link is gone: its pending frames are re-offered by the next session's inventory exchange. */
+    private fun forgetSends(endpointId: String) {
+        pendingSends.values.removeAll { it.endpointId == endpointId }
     }
 
     private fun peerForLink(endpointId: String): Peer? {
@@ -395,6 +481,10 @@ class NearbyTransport(
     private companion object {
         const val CONNECT_TIMEOUT_MS = 30_000L
         const val ROTATE_RECHECK_MS = 30_000L
+        const val START_RETRY_MS = 5_000L
+        const val START_RETRY_CAP_MS = 60_000L
+        const val MAX_EARLY_FRAMES = 64
+        const val MAX_SEND_FAILURES = 3
 
         val IGNORABLE_STATUS = setOf(
             ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING,

@@ -32,7 +32,8 @@ class StoredCommand(
     val receivedFrom: NodeId?,
 )
 
-enum class UpsertResult { NEW, UPDATED, STALE, INVALID }
+/** [FULL]: a valid new SOS record that was not kept because every slot holds an SOS record nobody downloaded yet. */
+enum class UpsertResult { NEW, UPDATED, STALE, INVALID, FULL }
 
 data class StoreStats(
     val records: Int = 0,
@@ -46,8 +47,11 @@ data class StoreStats(
  *
  * - Nothing is stored before its signature is checked (SPEC §7, §8.2).
  * - Merge: per nodeId keep the higher version; on equal versions keep the existing one.
- * - Limits: 500 records (relays evicted first), 1000 commands kept for 24 h by local receive time. A dropped
- *   command id is remembered, so the same command does not come back from a peer that received it later.
+ * - Limits: 500 records, 1000 commands kept for 24 h by local receive time. A dropped command id is remembered (and
+ *   persisted), so the same command does not come back from a peer that received it later, even after a restart.
+ * - When full, a new record evicts the relay or retired record heard of longest ago, then the downloaded SOS record
+ *   heard of longest ago. SOS records nobody downloaded yet are never evicted: a new one is refused instead
+ *   ([UpsertResult.FULL]), so a flood of freshly made fake SOS records cannot push out real victims (SPEC §7).
  *
  * Thread-safe; state is published through StateFlows for the UI and the gossip engine.
  */
@@ -81,6 +85,7 @@ class NodeStore(
     private data class Snapshot(
         val records: List<StoredRecord>,
         val commands: List<StoredCommand>,
+        val retired: List<CommandId>,
         val dataHashHex: String,
         val stats: StoreStats,
         val persist: Boolean,
@@ -90,6 +95,7 @@ class NodeStore(
     fun restore() {
         val snapshot = persistence?.load() ?: return
         val published = synchronized(lock) {
+            snapshot.retiredCommands.forEach(::rememberRetired)
             snapshot.records.forEach { s ->
                 decodeValidRecord(s.bytes)?.let { recordMap[it.nodeId] = StoredRecord(it, s.bytes, s.receivedAt, s.receivedFrom) }
             }
@@ -113,7 +119,7 @@ class NodeStore(
             if (existing != null && record.version <= existing.record.version) {
                 return@synchronized UpsertResult.STALE to null
             }
-            if (existing == null) evictRecordIfFull()
+            if (existing == null && !makeRoom()) return@synchronized UpsertResult.FULL to null
             recordMap[record.nodeId] = StoredRecord(record, bytes.clone(), clock(), from)
             (if (existing == null) UpsertResult.NEW else UpsertResult.UPDATED) to snapshotLocked()
         }
@@ -163,9 +169,13 @@ class NodeStore(
     }
 
     /** True when a valid DOWNLOADED command exists for this SOS session (SPEC §8.3). */
-    fun isDownloaded(nodeId: NodeId, createdAt: Long): Boolean = synchronized(lock) {
+    fun isDownloaded(nodeId: NodeId, createdAt: Long): Boolean = synchronized(lock) { downloadedLocked(nodeId, createdAt) }
+
+    /** True for a command dropped by age or by the limit: a peer handing it back is not misbehaving. */
+    fun isRetired(id: CommandId): Boolean = synchronized(lock) { id in retiredCommands }
+
+    private fun downloadedLocked(nodeId: NodeId, createdAt: Long): Boolean =
         commandMap.values.any { it.command.kind == Command.Kind.DOWNLOADED && it.command.targets(nodeId, createdAt) }
-    }
 
     private fun decodeValidRecord(bytes: ByteArray): NodeRecord? = try {
         NodeRecord.decode(bytes).takeIf { it.isValid(verifier) }
@@ -179,14 +189,19 @@ class NodeStore(
         null
     }
 
-    /** When full, drop the relay (createdAt = 0) heard of longest ago; SOS records go last. Never our own. */
-    private fun evictRecordIfFull() {
-        if (recordMap.size < Protocol.MAX_RECORDS) return
+    /**
+     * Frees a slot for a new record when full: first the relay or retired record (createdAt = 0) heard of longest
+     * ago, then the downloaded SOS record heard of longest ago. Never our own record, never an SOS record that no
+     * rescuer has downloaded. @return false when no slot could be freed.
+     */
+    private fun makeRoom(): Boolean {
+        if (recordMap.size < Protocol.MAX_RECORDS) return true
         val candidates = recordMap.values.filter { it.receivedFrom != null }
         val victim = candidates.filter { !it.record.isSos }.minByOrNull { it.receivedAt }
-            ?: candidates.minByOrNull { it.receivedAt }
-            ?: return
+            ?: candidates.filter { downloadedLocked(it.record.nodeId, it.record.createdAt) }.minByOrNull { it.receivedAt }
+            ?: return false
         recordMap.remove(victim.record.nodeId)
+        return true
     }
 
     private fun pruneCommands() {
@@ -196,6 +211,10 @@ class NodeStore(
 
     private fun retireCommand(id: CommandId) {
         commandMap.remove(id)
+        rememberRetired(id)
+    }
+
+    private fun rememberRetired(id: CommandId) {
         retiredCommands += id
         if (retiredCommands.size > MAX_RETIRED_COMMANDS) retiredCommands.remove(retiredCommands.first())
     }
@@ -206,7 +225,8 @@ class NodeStore(
         val hash = Bytes.toHex(
             DataHash.compute(records.map { InventoryEntry(it.record.nodeId, it.record.version) }, commandMap.keys),
         )
-        return Snapshot(records, commands, hash, StoreStats(records.size, commands.size, invalidRecords, invalidCommands), persist)
+        val stats = StoreStats(records.size, commands.size, invalidRecords, invalidCommands)
+        return Snapshot(records, commands, retiredCommands.toList(), hash, stats, persist)
     }
 
     private fun publish(s: Snapshot) {
@@ -214,7 +234,7 @@ class NodeStore(
         _commands.value = s.commands
         _dataHash.value = s.dataHashHex
         _stats.value = s.stats
-        if (s.persist) persistence?.save(s.records, s.commands)
+        if (s.persist) persistence?.save(s.records, s.commands, s.retired)
     }
 
     companion object {

@@ -9,6 +9,8 @@ import app.rubblemesh.hq.victims.Status;
 import app.rubblemesh.hq.victims.VictimReport;
 import app.rubblemesh.hq.victims.VictimService;
 import app.rubblemesh.hq.victims.VictimView;
+import app.rubblemesh.protocol.Neighbour;
+import app.rubblemesh.protocol.Protocol;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -27,6 +29,11 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RestController
 @RequestMapping("/api")
 public class VictimController {
+    /** A phone holds at most 500 records (SPEC §7); anything far bigger is not a real upload. */
+    static final int MAX_VICTIMS = 2 * Protocol.MAX_RECORDS;
+    /** Each record lists at most 8 neighbours, plus what the rescuer phone hears itself. */
+    static final int MAX_LINKS = (Neighbour.MAX_COUNT + 1) * Protocol.MAX_RECORDS;
+
     private final VictimService victims;
     private final LinkService links;
     private final RescuerService rescuers;
@@ -40,11 +47,15 @@ public class VictimController {
     }
 
     @PostMapping("/sync")
-    public Map<String, Integer> sync(@RequestBody VictimReport.SyncRequest request) {
+    public ResponseEntity<?> sync(@RequestBody VictimReport.SyncRequest request) {
         List<VictimReport> reports = request.victims() == null ? List.of() : request.victims();
+        List<MeshLink> meshLinks = request.links() == null ? List.of() : request.links();
+        if (reports.size() > MAX_VICTIMS || meshLinks.size() > MAX_LINKS) {
+            return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(Map.of("error", "too many victims or links"));
+        }
         int accepted = victims.sync(reports);
         int rescuer = rescuers.report(request.rescuerId(), request.sentAt(), request.rescuer()) ? 1 : 0;
-        return Map.of("accepted", accepted, "acceptedLinks", links.sync(request.links()), "acceptedRescuer", rescuer);
+        return ResponseEntity.ok(Map.of("accepted", accepted, "acceptedLinks", links.sync(meshLinks), "acceptedRescuer", rescuer));
     }
 
     /** Rescuer phones' last GPS fix for the dashboard map (SPEC §13.6). */

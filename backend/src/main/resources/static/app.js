@@ -68,13 +68,22 @@ document.getElementById('key-form').addEventListener('submit', (e) => {
 async function loadAll() {
   const [victimRes, linkRes, rescuerRes] = await Promise.all([api('/api/victims'), api('/api/links'), api('/api/rescuers')]);
   const [victimList, linkList, rescuerList] = await Promise.all([victimRes.json(), linkRes.json(), rescuerRes.json()]);
-  victims.clear();
-  victimList.forEach((v) => victims.set(v.nodeId, v));
-  links.clear();
-  linkList.forEach((l) => links.set(`${l.from}>${l.to}`, l));
-  rescuers.clear();
-  rescuerList.forEach((r) => rescuers.set(r.rescuerId, r));
+  // A live event may have arrived while these requests were in flight: never replace it with an older copy.
+  replaceKeepingNewer(victims, victimList, (v) => v.nodeId, (v) => v.updatedAt);
+  replaceKeepingNewer(links, linkList, (l) => `${l.from}>${l.to}`, (l) => l.observedAt);
+  replaceKeepingNewer(rescuers, rescuerList, (r) => r.rescuerId, (r) => r.updatedAt);
   render();
+}
+
+/** Replaces [map] with [list], except entries the map already holds in a strictly newer version. */
+function replaceKeepingNewer(map, list, keyOf, timeOf) {
+  const previous = new Map(map);
+  map.clear();
+  list.forEach((item) => {
+    const key = keyOf(item);
+    const known = previous.get(key);
+    map.set(key, known && timeOf(known) > timeOf(item) ? known : item);
+  });
 }
 
 function upsertRescuer(r) {

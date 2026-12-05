@@ -16,7 +16,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +49,10 @@ private val MED_FLAGS = listOf(
 /**
  * Profile form (SPEC §6). Saving requires explicit consent for health data (RODO/GDPR art. 9).
  * The home address is geocoded here, on save, never at SOS time.
+ *
+ * The form state uses plain `remember`, not `rememberSaveable`: saved instance state is handed to the system in
+ * plain text, and these fields are health data that may only be stored encrypted (SPEC §6.2). Unsaved edits are
+ * lost on rotation; that is the price.
  */
 @Composable
 fun ProfileScreen(
@@ -61,16 +64,16 @@ fun ProfileScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var name by rememberSaveable { mutableStateOf(initial?.displayName.orEmpty()) }
-    var birthYear by rememberSaveable { mutableStateOf(initial?.birthYear?.takeIf { it > 0 }?.toString().orEmpty()) }
-    var adults by rememberSaveable { mutableStateOf((initial?.adults ?: 1).toString()) }
-    var children by rememberSaveable { mutableStateOf((initial?.children ?: 0).toString()) }
-    var flags by rememberSaveable { mutableIntStateOf(initial?.medFlags ?: 0) }
-    var address by rememberSaveable { mutableStateOf("") }
-    var floor by rememberSaveable { mutableStateOf(initial?.homeFloor?.takeIf { it != Beacon.FLOOR_UNKNOWN }?.toString().orEmpty()) }
-    var notes by rememberSaveable { mutableStateOf(initial?.medicalNotes.orEmpty()) }
-    var contact by rememberSaveable { mutableStateOf(initial?.emergencyContact.orEmpty()) }
-    var consent by rememberSaveable { mutableStateOf(false) }
+    var name by remember { mutableStateOf(initial?.displayName.orEmpty()) }
+    var birthYear by remember { mutableStateOf(initial?.birthYear?.takeIf { it > 0 }?.toString().orEmpty()) }
+    var adults by remember { mutableStateOf((initial?.adults ?: 1).toString()) }
+    var children by remember { mutableStateOf((initial?.children ?: 0).toString()) }
+    var flags by remember { mutableIntStateOf(initial?.medFlags ?: 0) }
+    var address by remember { mutableStateOf("") }
+    var floor by remember { mutableStateOf(initial?.homeFloor?.takeIf { it != Beacon.FLOOR_UNKNOWN }?.toString().orEmpty()) }
+    var notes by remember { mutableStateOf(initial?.medicalNotes.orEmpty()) }
+    var contact by remember { mutableStateOf(initial?.emergencyContact.orEmpty()) }
+    var consent by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
 
     ScreenScaffold("My profile", shortId, onBack = onBack, onDebug = onDebug) {
@@ -115,6 +118,9 @@ fun ProfileScreen(
                         .emergencyContact(contact.trim())
                     if (home != null) builder.home((home.first * 1e6).roundToInt(), (home.second * 1e6).roundToInt())
                     if (address.isNotBlank() && home == null) {
+                        // A new address replaces the old home even when it cannot be located: an SOS without GPS
+                        // must never point rescuers to the previous home.
+                        builder.home(ProfileV1.LAT_UNKNOWN, 0)
                         Toast.makeText(context, "Address not found (no internet?). Saved without it.", Toast.LENGTH_LONG).show()
                     }
                     onSave(builder.build(), System.currentTimeMillis())

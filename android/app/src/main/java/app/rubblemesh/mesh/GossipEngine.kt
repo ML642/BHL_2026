@@ -2,6 +2,7 @@ package app.rubblemesh.mesh
 
 import app.rubblemesh.data.NodeStore
 import app.rubblemesh.data.StoredCommand
+import app.rubblemesh.data.StoredRecord
 import app.rubblemesh.data.UpsertResult
 import app.rubblemesh.protocol.Command
 import app.rubblemesh.protocol.CommandId
@@ -12,9 +13,13 @@ import app.rubblemesh.protocol.NodeId
 import app.rubblemesh.protocol.NodeRecord
 import app.rubblemesh.protocol.Protocol
 
-/** Sends one frame to one peer. Implemented by the radio (Nearby) or by the in-memory test mesh. */
-fun interface FrameSender {
-    fun send(frame: ByteArray)
+/** One open link to one peer. Implemented by the radio (Nearby) or by the in-memory test mesh. */
+interface FrameSender {
+    /** [onFailure] runs on the engine's thread when the radio reports that the frame did not reach the peer. */
+    fun send(frame: ByteArray, onFailure: () -> Unit)
+
+    /** Drops the link, e.g. to a peer that keeps sending frames that fail validation. */
+    fun close()
 }
 
 /** What a transport reports to the gossip layer. */
@@ -41,6 +46,10 @@ data class SessionInfo(
  * peer that does not have it yet. Per peer we track what it is known to hold (its inventory, plus everything sent
  * to it or received from it), so an item never travels the same link twice and nothing loops.
  *
+ * A frame the radio reports as lost is not counted as held: its items are un-marked and sent again at once (at most
+ * [MAX_RESENDS] times in a row), so an SOS record or a DOWNLOADED/RING command is not stuck until the next link.
+ * A peer that sends more than [MAX_INVALID] frames, records or commands that fail validation is disconnected.
+ *
  * Not thread-safe: call it from one thread (the main thread on Android).
  */
 class GossipEngine(
@@ -58,6 +67,9 @@ class GossipEngine(
         var peerMode: Mode? = null
         var framesSent = 0
         var framesReceived = 0
+        /** Lost-frame retries since the peer was last heard; bounds resending on a link that keeps failing. */
+        var resends = 0
+        var invalid = 0
     }
 
     private val sessions = LinkedHashMap<NodeId, Session>()
@@ -73,7 +85,12 @@ class GossipEngine(
         val session = Session(peer, sender)
         sessions[peer] = session
         send(session, GossipFrame.Hello(Protocol.VERSION, self, mode()))
-        send(session, store.inventory())
+        sendInventory(session)
+    }
+
+    /** Without our INVENTORY the peer never pushes anything to us, so a lost one is sent again. */
+    private fun sendInventory(session: Session) {
+        send(session, store.inventory()) { retry(session) { sendInventory(session) } }
     }
 
     override fun onLinkDown(peer: NodeId) {
@@ -83,10 +100,12 @@ class GossipEngine(
     override fun onFrame(peer: NodeId, bytes: ByteArray) {
         val session = sessions[peer] ?: return
         session.framesReceived++
+        session.resends = 0
         val frame = try {
             GossipFrame.decode(bytes)
         } catch (e: MalformedException) {
             log("✗ bad frame from ${peer.shortId}: ${e.message}")
+            countInvalid(session)
             return
         }
         when (frame) {
@@ -133,7 +152,11 @@ class GossipEngine(
                 val result = store.upsertRecord(bytes, session.peer)
                 when (result) {
                     UpsertResult.NEW, UpsertResult.UPDATED -> changed++
-                    UpsertResult.INVALID -> log("✗ invalid record from ${session.peer.shortId} dropped")
+                    UpsertResult.INVALID -> {
+                        log("✗ invalid record from ${session.peer.shortId} dropped")
+                        countInvalid(session)
+                    }
+                    UpsertResult.FULL -> log("✗ store full: new SOS record from ${session.peer.shortId} not kept")
                     UpsertResult.STALE -> Unit
                 }
                 // A forged record must not make us believe the peer already has a high version of that node.
@@ -165,6 +188,8 @@ class GossipEngine(
                     fresh += stored
                 } else if (id != null && store.commands.value.any { it.command.id == id }) {
                     session.peerCommands += id
+                } else if (id == null || !store.isRetired(id)) {
+                    countInvalid(session)
                 }
             }
         } finally {
@@ -182,11 +207,50 @@ class GossipEngine(
         val peerRecords = session.peerRecords ?: return 0
         val records = store.recordsMissingFrom(peerRecords)
         val commands = store.commandsMissingFrom(session.peerCommands)
-        GossipFrame.recordFrames(records.map { it.bytes }).forEach { send(session, it) }
-        GossipFrame.commandFrames(commands.map { it.bytes }).forEach { send(session, it) }
+        var next = 0
+        GossipFrame.recordFrames(records.map { it.bytes }).forEach { frame ->
+            val batch = records.subList(next, next + frame.records.size)
+            next += frame.records.size
+            send(session, frame) { onRecordsLost(session, batch) }
+        }
+        next = 0
+        GossipFrame.commandFrames(commands.map { it.bytes }).forEach { frame ->
+            val batch = commands.subList(next, next + frame.commands.size)
+            next += frame.commands.size
+            send(session, frame) { onCommandsLost(session, batch) }
+        }
         records.forEach { markPeerHas(session, it.record.nodeId, it.record.version) }
         commands.forEach { session.peerCommands += it.command.id }
         return records.size + commands.size
+    }
+
+    /** The peer did not get these records: forget that it holds them (unless it reported them itself) and resend. */
+    private fun onRecordsLost(session: Session, lost: List<StoredRecord>) {
+        val known = session.peerRecords ?: return
+        lost.forEach { if (known[it.record.nodeId] == it.record.version) known.remove(it.record.nodeId) }
+        retry(session) { pushMissing(session) }
+    }
+
+    private fun onCommandsLost(session: Session, lost: List<StoredCommand>) {
+        lost.forEach { session.peerCommands -= it.command.id }
+        retry(session) { pushMissing(session) }
+    }
+
+    private fun retry(session: Session, again: () -> Unit) {
+        if (session.resends >= MAX_RESENDS) {
+            log("✗ ${session.peer.shortId}: frames keep getting lost; waiting for the next link")
+            return
+        }
+        session.resends++
+        log("↻ ${session.peer.shortId}: frame lost, sending again")
+        again()
+    }
+
+    private fun countInvalid(session: Session) {
+        if (++session.invalid <= MAX_INVALID) return
+        log("✗ ${session.peer.shortId} keeps sending invalid data: disconnecting")
+        sessions.remove(session.peer)
+        session.sender.close()
     }
 
     private fun markPeerHas(session: Session, node: NodeId, version: Long) {
@@ -194,8 +258,14 @@ class GossipEngine(
         if ((known[node] ?: Long.MIN_VALUE) < version) known[node] = version
     }
 
-    private fun send(session: Session, frame: GossipFrame) {
+    private fun send(session: Session, frame: GossipFrame, onLost: () -> Unit = {}) {
         session.framesSent++
-        session.sender.send(frame.encode())
+        // Only the session that sent the frame may react: after a reconnect a new session starts from inventories.
+        session.sender.send(frame.encode()) { if (sessions[session.peer] === session) onLost() }
+    }
+
+    private companion object {
+        const val MAX_RESENDS = 3
+        const val MAX_INVALID = 10
     }
 }

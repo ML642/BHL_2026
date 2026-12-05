@@ -25,4 +25,15 @@ class SightingRegistryTest {
         assertEquals(2_000L, published?.elapsedMs)
         assertEquals(-90, published?.rssi)
     }
+
+    @Test
+    fun inventedNodeIdsCannotGrowTheMapWithoutBound() {
+        val registry = SightingRegistry { self }
+        repeat(SightingRegistry.MAX_NODES * 4) { i ->
+            val id = NodeId.of(ByteArray(6) { b -> (i shr (8 * (b % 4))).toByte() }.also { it[5] = 0x7F })
+            val beacon = Beacon.builder(id, Mode.SOS).build()
+            registry.add(BeaconSighting(beacon, rssi = -60, elapsedMs = i.toLong(), wallMs = i.toLong()))
+        }
+        assertEquals(SightingRegistry.MAX_NODES, registry.sightings.value.size)
+    }
 }

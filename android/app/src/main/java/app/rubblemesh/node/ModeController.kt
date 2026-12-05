@@ -22,6 +22,7 @@ interface SirenControl {
  *
  * ```
  * IDLE ──SOS──▶ SOS ──all held SOS records downloaded──▶ BEACON_ONLY
+ * BEACON_ONLY ──an SOS record arrives that nobody downloaded yet──▶ SOS (relay it until a rescuer has it)
  * IDLE ──"I'm safe, help relay" / SOS heard nearby (auto-relay)──▶ RELAY
  * SOS ──cancel within 5 s──▶ IDLE
  * any civilian mode ──"I'm rescued"──▶ IDLE
@@ -119,17 +120,23 @@ class ModeController(
 
     /**
      * SOS → BEACON_ONLY once every SOS record this node holds (its own and relayed ones) has a matching DOWNLOADED
-     * command; otherwise the node would stop relaying victims deeper in the rubble (SPEC D7).
+     * command; otherwise the node would stop relaying victims deeper in the rubble (SPEC D7). For the same reason
+     * BEACON_ONLY → SOS when a new SOS record arrives (during a rescuer's visit, D14) that nobody downloaded yet:
+     * the mesh stays on until a rescuer has it too.
      */
     fun evaluateBeaconOnly() {
         val s = own.state.value
-        if (s.mode != Mode.SOS) return
+        if (s.mode != Mode.SOS && s.mode != Mode.BEACON_ONLY) return
         val sosRecords = store.records.value.filter { it.record.isSos }
         val ownPublished = sosRecords.any { it.record.nodeId == self && it.record.createdAt == s.createdAt }
         if (!ownPublished) return
-        if (sosRecords.all { store.isDownloaded(it.record.nodeId, it.record.createdAt) }) {
+        val allDownloaded = sosRecords.all { store.isDownloaded(it.record.nodeId, it.record.createdAt) }
+        if (s.mode == Mode.SOS && allDownloaded) {
             own.update { if (it.mode == Mode.SOS) it.copy(mode = Mode.BEACON_ONLY) else it }
             log("all held SOS records downloaded → BEACON_ONLY")
+        } else if (s.mode == Mode.BEACON_ONLY && !allDownloaded) {
+            own.update { if (it.mode == Mode.BEACON_ONLY) it.copy(mode = Mode.SOS) else it }
+            log("new SOS record not downloaded yet → back to SOS to relay it")
         }
     }
 

@@ -24,11 +24,13 @@ class InMemoryMesh {
     var framesDelivered = 0
         private set
 
-    private class Delivery(val from: SimNode, val to: SimNode, val bytes: ByteArray)
+    private class Delivery(val from: SimNode, val to: SimNode, val bytes: ByteArray, val onFailure: () -> Unit)
 
     private val queue = ArrayDeque<Delivery>()
     private val links = HashSet<Set<SimNode>>()
     private var dropNext: Pair<SimNode, SimNode>? = null
+    private var dropCount = 0
+    private var loseSilently = false
 
     fun node(name: String): SimNode = SimNode(name, this).also { nodes += it }
 
@@ -51,13 +53,32 @@ class InMemoryMesh {
     /** The same nodeId shows up under a second endpoint: the engine must not open a second session. */
     fun duplicateEndpoint(a: SimNode, b: SimNode): FrameCounter {
         val counter = FrameCounter()
-        a.engine.onLinkUp(b.id) { counter.count++ }
+        a.engine.onLinkUp(b.id, object : FrameSender {
+            override fun send(frame: ByteArray, onFailure: () -> Unit) {
+                counter.count++
+            }
+
+            override fun close() = Unit
+        })
         run()
         return counter
     }
 
-    fun dropNextFrame(from: SimNode, to: SimNode) {
+    /** The next frame on this link fails and the radio reports it, like a failed Nearby payload transfer. */
+    fun dropNextFrame(from: SimNode, to: SimNode) = dropNextFrames(from, to, 1)
+
+    /** The next [count] frames on this link fail and are reported; 0 stops dropping. */
+    fun dropNextFrames(from: SimNode, to: SimNode, count: Int) {
+        dropNext = if (count > 0) from to to else null
+        dropCount = count
+        loseSilently = false
+    }
+
+    /** The next frame on this link vanishes without any report (the link itself is broken). */
+    fun loseNextFrameSilently(from: SimNode, to: SimNode) {
         dropNext = from to to
+        dropCount = 1
+        loseSilently = true
     }
 
     /** Delivers queued frames in order until the mesh is quiet; fails if it never gets quiet (a loop). */
@@ -67,7 +88,8 @@ class InMemoryMesh {
             val d = queue.removeFirst()
             if (setOf(d.from, d.to) !in links) continue
             if (dropNext == (d.from to d.to)) {
-                dropNext = null
+                if (--dropCount == 0) dropNext = null
+                if (!loseSilently) d.onFailure()
                 continue
             }
             d.to.engine.onFrame(d.from.id, d.bytes)
@@ -88,7 +110,13 @@ class InMemoryMesh {
         return command
     }
 
-    private fun sender(from: SimNode, to: SimNode) = FrameSender { bytes -> queue.addLast(Delivery(from, to, bytes)) }
+    private fun sender(from: SimNode, to: SimNode) = object : FrameSender {
+        override fun send(frame: ByteArray, onFailure: () -> Unit) {
+            queue.addLast(Delivery(from, to, frame, onFailure))
+        }
+
+        override fun close() = unlink(from, to)
+    }
 
     class FrameCounter {
         var count = 0

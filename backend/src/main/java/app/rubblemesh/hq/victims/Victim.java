@@ -30,7 +30,8 @@ public record Victim(
     /**
      * Applies a report: record fields only from a higher {@code recordVersion}, observation fields only from a newer
      * {@code observedAt}. Battery and mode follow whichever of the two is newer. The status is kept, except that a
-     * new SOS session (another non-zero {@code createdAt}) starts again at {@code DETECTED}.
+     * new SOS session (another non-zero {@code createdAt}) starts again at {@code DETECTED}. A position missing from
+     * the stored record is filled from a newer observation of the same record version.
      * Returns {@code this} when nothing changed, so repeated or out-of-order uploads are harmless.
      */
     Victim merge(VictimReport r, long now) {
@@ -39,6 +40,11 @@ public record Victim(
         if (!newerRecord && !newerObservation) return this;
 
         boolean newSession = newerRecord && r.createdAt() != 0 && r.createdAt() != createdAt;
+        // The rescuer decodes the position against its own GPS fix (SPEC §5.2): an upload made before that fix has
+        // none. A later observation of the same record fills it in, which matters most for BEACON_ONLY victims,
+        // whose record may not change again for a long time.
+        boolean fillPosition = !newerRecord && newerObservation && r.recordVersion() == recordVersion
+                && lat == null && r.lat() != null && r.lon() != null;
         long nextRecordVersion = newerRecord ? r.recordVersion() : recordVersion;
         long nextObservedAt = newerObservation ? r.observedAt() : observedAt;
         boolean useReportLive;
@@ -56,9 +62,9 @@ public record Victim(
                 nodeId,
                 nextRecordVersion,
                 newerRecord ? r.createdAt() : createdAt,
-                newerRecord ? r.lat() : lat,
-                newerRecord ? r.lon() : lon,
-                newerRecord ? r.accuracyM() : accuracyM,
+                newerRecord || fillPosition ? r.lat() : lat,
+                newerRecord || fillPosition ? r.lon() : lon,
+                newerRecord || fillPosition ? r.accuracyM() : accuracyM,
                 newerRecord ? r.floor() : floor,
                 newerRecord ? r.dhDm() : dhDm,
                 nextBattery,

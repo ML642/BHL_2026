@@ -164,4 +164,45 @@ class VictimApiTest {
                 .andExpect(jsonPath("$[?(@.nodeId=='00000000000b')].battery").value(48))
                 .andExpect(jsonPath("$[?(@.nodeId=='00000000000b')].lastRssi").value(-65));
     }
+
+    @Test
+    void futureStampedReportCannotFreezeAVictim() throws Exception {
+        long farFuture = Long.MAX_VALUE;
+        syncVictim("00000000000c", """
+                "recordVersion":%d,"createdAt":1764939000,"lat":10.0,"lon":10.0,"battery":5,"mode":"SOS",
+                "basePriority":10,"observedAt":%d""".formatted(farFuture, farFuture))
+                .andExpect(jsonPath("$.accepted").value(0));
+        victims().andExpect(jsonPath("$[?(@.nodeId=='00000000000c')]").isEmpty());
+
+        sync("00000000000c", 100, 3, 50, -70);
+        syncVictim("00000000000c", """
+                "recordVersion":%d,"createdAt":1764939000,"lat":10.0,"lon":10.0,"battery":5,"mode":"SOS",
+                "basePriority":10,"observedAt":60""".formatted(farFuture));
+        syncVictim("00000000000c", """
+                "recordVersion":200,"createdAt":1764939000,"lat":52.0,"lon":21.0,"battery":40,"mode":"SOS",
+                "basePriority":0,"observedAt":70""");
+        victims().andExpect(jsonPath("$[?(@.nodeId=='00000000000c')].lat").value(52.0));
+    }
+
+    @Test
+    void laterObservationFillsAPositionTheFirstUploadLacked() throws Exception {
+        syncVictim("00000000000d", """
+                "recordVersion":100,"createdAt":1764939000,"battery":50,"mode":"BEACON_ONLY","basePriority":0,"observedAt":50""");
+        syncVictim("00000000000d", """
+                "recordVersion":100,"createdAt":1764939000,"lat":52.1,"lon":21.1,"accuracyM":20,"battery":50,
+                "mode":"BEACON_ONLY","basePriority":0,"observedAt":60""");
+        victims()
+                .andExpect(jsonPath("$[?(@.nodeId=='00000000000d')].lat").value(52.1))
+                .andExpect(jsonPath("$[?(@.nodeId=='00000000000d')].lon").value(21.1))
+                .andExpect(jsonPath("$[?(@.nodeId=='00000000000d')].accuracyM").value(20));
+    }
+
+    @Test
+    void oversizedUploadIsRejected() throws Exception {
+        String one = "{\"nodeId\":\"000000000001\",\"recordVersion\":1,\"createdAt\":0,\"battery\":1,\"observedAt\":1}";
+        String many = String.join(",", java.util.Collections.nCopies(1001, one));
+        mvc.perform(post("/api/sync").header("X-Api-Key", KEY).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rescuerId\":\"a1b2c3d4e5f6\",\"sentAt\":1,\"victims\":[" + many + "]}"))
+                .andExpect(status().isPayloadTooLarge());
+    }
 }

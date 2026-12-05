@@ -1,5 +1,6 @@
 package app.rubblemesh.hq.victims;
 
+import app.rubblemesh.hq.Freshness;
 import app.rubblemesh.hq.stream.SseHub;
 import app.rubblemesh.protocol.Mode;
 import app.rubblemesh.protocol.Priority;
@@ -32,10 +33,10 @@ public class VictimService {
         java.util.List<VictimView> published = new java.util.ArrayList<>();
         synchronized (this) {
             for (VictimReport raw : reports) {
-                VictimReport report = sanitize(raw);
+                long now = now();
+                VictimReport report = sanitize(raw, now);
                 if (report == null) continue;
                 accepted++;
-                long now = now();
                 Optional<Victim> existing = repository.find(report.nodeId());
                 // createdAt = 0: the node left SOS (cancelled or rescued). It updates a known victim, never adds one.
                 if (existing.isEmpty() && report.createdAt() == 0) continue;
@@ -88,9 +89,16 @@ public class VictimService {
         return clock.instant().getEpochSecond();
     }
 
-    /** Drops malformed reports; keeps only known tags and modes so the dashboard never renders arbitrary input. */
-    private static VictimReport sanitize(VictimReport r) {
+    /**
+     * Drops malformed reports and reports stamped in the future (they would freeze the row, {@link Freshness});
+     * keeps only known tags and modes so the dashboard never renders arbitrary input.
+     */
+    private static VictimReport sanitize(VictimReport r, long now) {
         if (r == null || r.nodeId() == null || !NODE_ID.matcher(r.nodeId()).matches()) return null;
+        if (!Freshness.notInFuture(r.recordVersion() / 1000, now) || !Freshness.notInFuture(r.createdAt(), now)
+                || !Freshness.notInFuture(r.observedAt(), now)) {
+            return null;
+        }
         String mode = isKnownMode(r.mode()) ? r.mode() : Mode.SOS.name();
         List<String> tags = r.tags() == null ? List.of()
                 : r.tags().stream().filter(VictimService::isKnownTag).distinct().toList();

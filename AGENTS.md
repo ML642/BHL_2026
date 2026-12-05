@@ -90,7 +90,8 @@ On Windows PowerShell use `.\gradlew.bat` instead of `./gradlew`.
 - Commands are gossiped through the mesh and bound to the target's `createdAt`. There is no wall-clock freshness check.
 - `BEACON_ONLY` only when every SOS record the node holds has a `DOWNLOADED` command.
 - BLE scans: one continuous filtered scan; never start/stop scans on a timer (Android throttles more than 5 starts per 30 s).
-- Nearby: only the smaller `nodeId` initiates a connection; at most 3 connections; frames ≤ 30 KB.
+- Nearby: the smaller `nodeId` initiates a connection; the larger one only after 20 s without an incoming call
+  (fallback, SPEC §9.2); at most 3 connections; frames ≤ 30 KB.
 - HQ never receives the profile, only derived fields (score, tags, position, status).
 
 ## Rules for agents
@@ -134,4 +135,8 @@ See [`docs/PLAN.md`](docs/PLAN.md#demo-script-5-min). Topology `A ↔ B ↔ C �
 - Works only if the app was installed and the profile filled in before the disaster.
 - Android only.
 - Health data is a special category under RODO/GDPR: explicit consent at profile creation.
-- The BLE beacon is unauthenticated (spoofable); records and commands are signed.
+- The BLE beacon is unauthenticated (spoofable); records and commands are signed. Spoofed SOS/RESCUER beacons can
+  wake auto-relays or turn a `BEACON_ONLY` mesh back on (battery cost).
+- Nearby peer identity (`nodeId` in endpointInfo) is not authenticated; anyone can make keys and signed fake SOS
+  records. See SPEC §19.
+- Set `RM_API_KEY` for any demo on a shared network: the default `rubblemesh-demo` is public (it is in the APK).

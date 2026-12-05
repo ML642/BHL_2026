@@ -1,7 +1,9 @@
 package app.rubblemesh.hq.links;
 
+import app.rubblemesh.hq.Freshness;
 import app.rubblemesh.hq.stream.SseHub;
 import app.rubblemesh.protocol.Mode;
+import java.time.Clock;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -15,20 +17,23 @@ public class LinkService {
 
     private final LinkRepository repository;
     private final SseHub hub;
+    private final Clock clock;
 
-    public LinkService(LinkRepository repository, SseHub hub) {
+    public LinkService(LinkRepository repository, SseHub hub, Clock clock) {
         this.repository = repository;
         this.hub = hub;
+        this.clock = clock;
     }
 
     /** @return the number of well-formed links, whether or not they changed anything. */
     public int sync(List<MeshLink> links) {
         if (links == null) return 0;
         int accepted = 0;
+        long now = clock.instant().getEpochSecond();
         java.util.List<MeshLink> published = new java.util.ArrayList<>();
         synchronized (this) {
             for (MeshLink raw : links) {
-                MeshLink link = sanitize(raw);
+                MeshLink link = sanitize(raw, now);
                 if (link == null) continue;
                 accepted++;
                 Optional<MeshLink> existing = repository.find(link.from(), link.to());
@@ -47,9 +52,10 @@ public class LinkService {
                 .toList();
     }
 
-    /** Drops malformed links and self-loops; clamps RSSI to the i8 range the radios report. */
-    private static MeshLink sanitize(MeshLink l) {
+    /** Drops malformed, future-stamped ({@link Freshness}) and self-loop links; clamps RSSI to the i8 range. */
+    private static MeshLink sanitize(MeshLink l, long now) {
         if (l == null || !isNodeId(l.from()) || !isNodeId(l.to()) || l.from().equals(l.to())) return null;
+        if (!Freshness.notInFuture(l.observedAt(), now)) return null;
         String mode = isKnownMode(l.fromMode()) ? l.fromMode() : Mode.RELAY.name();
         return new MeshLink(l.from(), l.to(), Math.max(-128, Math.min(127, l.rssi())), l.observedAt(), mode);
     }

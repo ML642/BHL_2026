@@ -74,6 +74,7 @@ Transitions (owned by `ModeController`):
 
 ```
 IDLE ──SOS button / tile──▶ SOS ──all held SOS records downloaded (§8.3)──▶ BEACON_ONLY
+BEACON_ONLY ──an SOS record arrives that nobody downloaded yet (§8.3)──▶ SOS
 IDLE ──"I'm safe, help relay"──▶ RELAY
 IDLE ──SOS beacon heard (auto-relay, §15.4)──▶ RELAY (autoRelay = true)
 IDLE ──Guard countdown not answered (§15.4)──▶ SOS
@@ -259,6 +260,10 @@ SOS pressed during the shaking), and the record is re-signed with it.
 - Consent: the profile form requires an explicit checkbox for health data (RODO/GDPR art. 9) before saving.
   Store `consentAt` locally.
 - Never log profile fields. Never put them in crash reports, toasts or notifications.
+- Never keep them in the Activity's saved instance state (`rememberSaveable`, `onSaveInstanceState`): the system
+  stores that unencrypted. The profile form uses plain `remember`; unsaved edits are lost on rotation.
+- A new home address that cannot be geocoded clears the stored home position; an SOS without GPS must never fall
+  back to the previous home.
 
 ---
 
@@ -286,7 +291,10 @@ SOS pressed during the shaking), and the record is re-signed with it.
   `ctLen ≤ 1024`, `nNeighbours ≤ 8`. Drop invalid records silently (count them in the debug screen).
 - **Merge:** per `nodeId`, keep the higher `version`; if equal, keep the existing one.
 - **Local metadata (not on the wire):** `receivedAt`, `receivedFrom` (peer nodeId) — used for "via B" in the demo.
-- **Limits:** at most 500 records. When full, evict the oldest `receivedAt` among `createdAt = 0` records first.
+- **Limits:** at most 500 records. When full, a new record evicts the oldest `receivedAt` among `createdAt = 0`
+  records, then the oldest `receivedAt` among SOS records that already have a `DOWNLOADED` command. An SOS record
+  nobody downloaded is never evicted (nor the node's own record): the new record is dropped instead. Anyone can make
+  node keys, so a flood of fresh fake SOS records must not push out real victims who called first.
 
 ---
 
@@ -322,7 +330,8 @@ A node executes a command when all of these hold: the signature is valid, `targe
 
 - `DOWNLOADED` — mark own record as downloaded. The node switches `SOS → BEACON_ONLY` once **every** record it holds
   with `createdAt ≠ 0` (its own and relayed ones) has a matching `DOWNLOADED` command. Relays learn about
-  `DOWNLOADED` for others through the same gossip.
+  `DOWNLOADED` for others through the same gossip. A `BEACON_ONLY` node that receives an SOS record nobody
+  downloaded yet (while its mesh is on, D14) goes back to `SOS`, so its mesh stays on until a rescuer has that record.
 - `RING` — siren for 30 s (§15.3). `RING_STOP` stops it.
 
 Replaying an old command can only affect the same SOS session, and all commands are safe to repeat.
@@ -372,6 +381,11 @@ Flow:
 5. Items that arrive while a session is open are pushed right away in a new `RECORDS`/`COMMANDS` frame.
    Per peer, each side tracks what the peer is known to hold (its `INVENTORY`, plus everything sent to it or received
    from it), so an item never crosses the same link twice and nothing loops.
+6. A frame the transport reports as not delivered (`sendPayload` failure, transfer `FAILURE`/`CANCELED`) does not
+   count as held: its items are sent again at once, at most 3 times in a row (reset when the peer is heard). A lost
+   `INVENTORY` is sent again the same way. 3 failed sends in a row close the link; the reconnect resyncs from
+   inventories.
+7. A peer that sends more than 10 frames, records or commands that fail validation is disconnected.
 
 The rescuer takes part as a normal peer in mode `RESCUER`. It does not publish its own record.
 
@@ -396,7 +410,9 @@ dataHash = SHA-256(input)[0..4)
   30 s, for as long as the endpoint stays discovered. Reset the counter on success; cancel pending retries in
   `onEndpointLost`.
 - **Idempotent start:** `STATUS_ALREADY_ADVERTISING`, `STATUS_ALREADY_DISCOVERING` and
-  `STATUS_ALREADY_CONNECTED_TO_ENDPOINT` are not errors. Ignore them.
+  `STATUS_ALREADY_CONNECTED_TO_ENDPOINT` are not errors. Ignore them. Any other failure of `startAdvertising` or
+  `startDiscovery` is retried after 5 s, 10 s, … capped at 60 s while the mesh runs.
+- **Early frames:** at most 64 frames are buffered before `onConnectionResult`; more drop the link.
 - **Ownership:** `NearbyTransport` and the BLE advertiser/scanner live in `NodeService`, never in an Activity or
   ViewModel. Swiping the app out of Recents must not stop relaying or the beacon. The UI only observes state.
 
@@ -482,7 +498,9 @@ Tags derived from the profile (sent to HQ instead of the profile):
 ## 13. HQ backend API
 
 Spring Boot 3, Java 21, H2 file DB at `backend/data/hq` (git-ignored). Every endpoint requires the header
-`X-Api-Key` (or the query parameter `key`, because the browser's `EventSource` cannot send headers). The value comes from env `RM_API_KEY` (demo default in `application.yml` for local runs only).
+`X-Api-Key` (or the query parameter `key`, because the browser's `EventSource` cannot send headers). The value comes from env `RM_API_KEY` (demo default in `application.yml` for local runs only; HQ logs a warning when it runs
+with it, and refuses to start with an empty key). The filter decides by the container-normalized path, so path
+parameters (`/api;x/…`) or dot segments cannot skip it.
 
 ### 13.1 `POST /api/sync`
 
@@ -549,6 +567,13 @@ Upsert by `nodeId`:
 - Rescuer position: upsert by `rescuerId`, replaced only when `sentAt` is newer (`updatedAt = sentAt`).
   Malformed ids, missing or out-of-range `lat`/`lon` are dropped; a negative `accuracyM` becomes `null`.
 
+- A report stamped more than 24 h ahead of the HQ clock (`recordVersion`/1000, `createdAt`, `observedAt`; `sentAt`
+  for the rescuer position; `observedAt` for links) is dropped: one far-future value would freeze the row.
+- The position is decoded on the rescuer phone against its own fix, so the first upload of a record may have none.
+  A newer `observedAt` for the **same** `recordVersion` fills in `lat`/`lon`/`accuracyM` while the stored ones are
+  `null` (important for `BEACON_ONLY` victims, whose record may not change for a long time).
+- At most 1000 victims and 4500 links per upload; a bigger one gets `413`.
+
 Uploads may arrive out of order and repeat. Both must be harmless.
 
 ### 13.2 `GET /api/victims`
@@ -566,6 +591,9 @@ Body `{ "status": "TEAM_ASSIGNED" }`. Only forward transitions are allowed
 Server-Sent Events. Event `victim` with the same object as in `GET /api/victims`, sent after every upsert or status
 change. Event `link` with one link object (§13.5) after every link upsert. Event `rescuer` with one rescuer object
 (§13.6) after every rescuer position upsert. A comment heartbeat goes out every 15 s.
+Each dashboard gets events in publish order (one queue per connection). At most 32 dashboards at once (`503` beyond);
+one that falls 500 events behind is closed and reconnects. On (re)load the dashboard keeps any entry it already holds
+in a strictly newer version (`updatedAt`, links `observedAt`) than the fetched list.
 
 ### 13.5 `GET /api/links`
 
@@ -711,7 +739,10 @@ Must-have test cases:
 - command for another `targetCreatedAt` is ignored;
 - chain A–B–C–D (in memory): A's record reaches D, D's `DOWNLOADED` reaches A, no record or command loops forever;
 - duplicate endpoint for the same `nodeId` does not create a second session;
-- `BEACON_ONLY` is not entered while a relayed SOS record is still not downloaded;
+- `BEACON_ONLY` is not entered while a relayed SOS record is still not downloaded, and is left for a new one;
+- a frame reported as lost is sent again on the open link, with bounded retries;
+- a store full of undownloaded SOS records refuses a new one instead of evicting;
+- `/api;x/…` without a key returns `401`; a far-future `recordVersion` does not freeze a victim;
 - sync with an older `recordVersion` does not overwrite;
 - `PATCH` backwards returns `409`;
 - record neighbours round-trip, are covered by the signature, and more than 8 are rejected;
@@ -729,7 +760,14 @@ Must-have test cases:
   spot comes from the siren, dogs or acoustic devices.
 - The app must be installed, and the profile filled in, before the disaster.
 - The BLE beacon is unauthenticated and can be spoofed. Records and commands cannot be forged. A spoofed SOS beacon
-  can wake auto-relays nearby; that costs battery, nothing else.
+  can wake auto-relays nearby, and a spoofed `RESCUER` beacon turns the mesh of `BEACON_ONLY` nodes back on; both cost
+  battery. A spoofed beacon with a victim's `nodeId` can also skew battery and mode on the rescuer's card and HQ (§12)
+  and mislead the hot/cold finder; the signed record stays the reference.
+- Nearby peers are identified by the unauthenticated `nodeId` in `endpointInfo`. A hostile phone can claim another
+  `nodeId` (bypassing the demo allow-list) or fill a phone's 3 link slots. It cannot forge data; peers that send
+  invalid data are disconnected (§9.3). Production would sign the Nearby handshake with the node key.
+- Anyone can create node keys and signed SOS records with made-up profiles (Sybil). Eviction protects real victims
+  already held (§7), but fake records still show up in lists and keep neighbours out of `BEACON_ONLY`.
 - Body-shadow direction relies on the compass; steel and rebar distort it. It is a hint, used together with hot/cold.
 - Guard's shaking trigger can fire on a hard fall or a bumpy ride; the 60-s countdown exists for that.
 - A single shared rescuer key: a lost rescuer phone exposes all profiles. Production would use per-team keys

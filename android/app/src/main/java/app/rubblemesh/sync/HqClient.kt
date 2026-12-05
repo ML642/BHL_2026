@@ -27,6 +27,9 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** HQ answered, but not with 200: a reply from the right server, so no other network is tried. */
+class HqRejected(message: String) : Exception(message)
+
 sealed interface SyncStatus {
     data object Idle : SyncStatus
     data object Running : SyncStatus
@@ -191,7 +194,8 @@ class HqSync(
             try {
                 return@withContext postOver(wifi.openConnection(url) as HttpURLConnection, body)
             } catch (_: IOException) {
-                // Fall back to the default route (e.g. Nearby temporary Wi-Fi or mobile data to HQ).
+                // HQ not reachable over Wi-Fi: fall back to the default route (e.g. mobile data to HQ). An HQ answer
+                // such as 401 is HqRejected, not IOException, so the key is not sent over a second network for nothing.
             }
         }
         postOver(url.openConnection() as HttpURLConnection, body)
@@ -207,7 +211,7 @@ class HqSync(
             connection.setRequestProperty("X-Api-Key", apiKey())
             connection.outputStream.use { it.write(body.toByteArray()) }
             val code = connection.responseCode
-            if (code != 200) throw IOException("HQ answered $code")
+            if (code != 200) throw HqRejected("HQ answered $code")
             val response = connection.inputStream.use { String(it.readBytes()) }
             return JSONObject(response).optInt("accepted", 0)
         } finally {

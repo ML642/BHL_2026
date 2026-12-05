@@ -66,7 +66,7 @@ class NodeActions(private val app: Context, private val graph: AppGraph) {
         graph.modeController.onRescued()
         Alerts.show(
             context, Alerts.TAP_TO_RELAY_ID, "Someone nearby needs help", "Tap to relay their SOS to rescuers",
-            openApp(context, MainActivity.ACTION_START_RELAY),
+            openApp(context, MainActivity.ACTION_START_RELAY, MainActivity.START_RELAY_ALIAS),
         )
     }
 
@@ -128,8 +128,8 @@ class NodeActions(private val app: Context, private val graph: AppGraph) {
             .isSuccess
     }
 
-    private fun openApp(context: Context, action: String?): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun openApp(context: Context, action: String?, component: String = MainActivity::class.java.name): PendingIntent {
+        val intent = Intent().setClassName(context, component).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return PendingIntent.getActivity(context, action.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 }

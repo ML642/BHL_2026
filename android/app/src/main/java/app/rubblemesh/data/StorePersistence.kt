@@ -2,6 +2,7 @@ package app.rubblemesh.data
 
 import androidx.core.util.AtomicFile
 import app.rubblemesh.protocol.Command
+import app.rubblemesh.protocol.CommandId
 import app.rubblemesh.protocol.LeReader
 import app.rubblemesh.protocol.LeWriter
 import app.rubblemesh.protocol.MalformedException
@@ -14,10 +15,15 @@ import java.util.concurrent.atomic.AtomicReference
 /** Raw persisted item: bytes as received plus local metadata. Validated again on load. */
 class PersistedItem(val bytes: ByteArray, val receivedAt: Long, val receivedFrom: NodeId?)
 
-class StoreSnapshot(val records: List<PersistedItem>, val commands: List<PersistedItem>)
+/** [retiredCommands]: ids of commands dropped by age or limit, so peers cannot hand them back after a restart. */
+class StoreSnapshot(
+    val records: List<PersistedItem>,
+    val commands: List<PersistedItem>,
+    val retiredCommands: List<CommandId> = emptyList(),
+)
 
 interface StorePersistence {
-    fun save(records: List<StoredRecord>, commands: List<StoredCommand>)
+    fun save(records: List<StoredRecord>, commands: List<StoredCommand>, retiredCommands: List<CommandId>)
     fun load(): StoreSnapshot?
 }
 
@@ -29,18 +35,22 @@ interface StorePersistence {
 class FileStorePersistence(dir: File) : StorePersistence {
     private val file = AtomicFile(File(dir, "node_store.bin"))
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "store-writer") }
-    private val pending = AtomicReference<Pair<List<StoredRecord>, List<StoredCommand>>?>(null)
+    private class Pending(val records: List<StoredRecord>, val commands: List<StoredCommand>, val retired: List<CommandId>)
 
-    override fun save(records: List<StoredRecord>, commands: List<StoredCommand>) {
-        if (pending.getAndSet(records to commands) == null) executor.execute(::writeLatest)
+    private val pending = AtomicReference<Pending?>(null)
+
+    override fun save(records: List<StoredRecord>, commands: List<StoredCommand>, retiredCommands: List<CommandId>) {
+        if (pending.getAndSet(Pending(records, commands, retiredCommands)) == null) executor.execute(::writeLatest)
     }
 
     private fun writeLatest() {
-        val (records, commands) = pending.getAndSet(null) ?: return
-        val w = LeWriter(4096).u8(FORMAT).u16(records.size)
-        records.forEach { w.u16(it.bytes.size).bytes(it.bytes); writeMeta(w, it.receivedAt, it.receivedFrom) }
-        w.u16(commands.size)
-        commands.forEach { w.bytes(it.bytes, Command.SIZE); writeMeta(w, it.receivedAt, it.receivedFrom) }
+        val p = pending.getAndSet(null) ?: return
+        val w = LeWriter(4096).u8(FORMAT).u16(p.records.size)
+        p.records.forEach { w.u16(it.bytes.size).bytes(it.bytes); writeMeta(w, it.receivedAt, it.receivedFrom) }
+        w.u16(p.commands.size)
+        p.commands.forEach { w.bytes(it.bytes, Command.SIZE); writeMeta(w, it.receivedAt, it.receivedFrom) }
+        w.u16(p.retired.size)
+        p.retired.forEach { w.bytes(it.toBytes()) }
         var out: java.io.FileOutputStream? = null
         try {
             out = file.startWrite()
@@ -53,10 +63,12 @@ class FileStorePersistence(dir: File) : StorePersistence {
 
     override fun load(): StoreSnapshot? = try {
         val r = LeReader(file.readFully())
-        if (r.u8() != FORMAT) null else {
+        val format = r.u8()
+        if (format != FORMAT && format != FORMAT_WITHOUT_RETIRED) null else {
             val records = List(r.u16()) { readItem(r, r.u16()) }
             val commands = List(r.u16()) { readItem(r, Command.SIZE) }
-            StoreSnapshot(records, commands)
+            val retired = if (format == FORMAT) List(r.u16()) { CommandId.of(r.bytes(CommandId.SIZE)) } else emptyList()
+            StoreSnapshot(records, commands, retired)
         }
     } catch (e: IOException) {
         null
@@ -77,6 +89,8 @@ class FileStorePersistence(dir: File) : StorePersistence {
     }
 
     private companion object {
-        const val FORMAT = 1
+        /** Local file format, not a wire format: 2 appends the retired command ids. */
+        const val FORMAT = 2
+        const val FORMAT_WITHOUT_RETIRED = 1
     }
 }

@@ -199,7 +199,7 @@ class MeshScenariosTest {
     @Test
     fun lostFrameIsRecoveredOnTheNextLink() {
         a.sos()
-        mesh.dropNextFrame(a, b) // HELLO lost; INVENTORY still arrives
+        mesh.loseNextFrameSilently(a, b) // HELLO lost without a report; INVENTORY still arrives
         mesh.link(a, b)
         assertTrue(b.has(a))
 
@@ -209,5 +209,62 @@ class MeshScenariosTest {
         assertFalse(b.store.record(a.id)!!.record.version == a.store.record(a.id)!!.record.version)
         mesh.link(a, b)
         assertEquals(a.store.record(a.id)!!.record.version, b.store.record(a.id)!!.record.version)
+    }
+
+    @Test
+    fun reportedLostSosFrameIsSentAgainOnTheOpenLink() {
+        mesh.link(a, b)
+        b.relay()
+        mesh.dropNextFrame(a, b) // the RECORDS frame with A's SOS fails
+        a.sos()
+        assertTrue("B gets A's SOS without a reconnect", b.has(a))
+        assertTrue(b.store.record(a.id)!!.record.isSos)
+    }
+
+    @Test
+    fun reportedLostCommandFrameIsSentAgain() {
+        mesh.chain(a, b, d)
+        a.sos()
+        mesh.dropNextFrame(d, b) // the COMMANDS frame with RING fails on the first hop
+        mesh.issue(Command.Kind.RING, target = a, by = d)
+        assertEquals(1, a.siren.rings)
+    }
+
+    @Test
+    fun linkThatKeepsLosingFramesStopsResending() {
+        mesh.link(a, b)
+        mesh.dropNextFrames(a, b, 1_000)
+        a.sos() // run() fails if resending never stops
+        assertFalse(b.has(a))
+
+        mesh.dropNextFrames(a, b, 0)
+        mesh.unlink(a, b)
+        mesh.link(a, b)
+        assertTrue("the next link delivers it", b.has(a))
+    }
+
+    @Test
+    fun peerSendingGarbageIsDisconnected() {
+        mesh.link(a, b)
+        repeat(11) { a.engine.onFrame(b.id, byteArrayOf(0x7F)) }
+        assertTrue(a.engine.sessionInfo.isEmpty())
+        assertTrue(b.engine.sessionInfo.isEmpty())
+    }
+
+    @Test
+    fun beaconOnlyNodeGoesBackToSosForANewUndownloadedRecord() {
+        mesh.chain(a, b, d)
+        a.sos()
+        mesh.issue(Command.Kind.DOWNLOADED, target = a, by = d)
+        assertEquals(Mode.BEACON_ONLY, a.mode.mode)
+
+        val e = mesh.node("E") // a victim deeper in the rubble, heard while the rescuer is near (D14)
+        mesh.link(e, a)
+        e.sos()
+        a.mode.evaluateBeaconOnly() // what NodeService does on every store change
+        assertEquals("A must keep the mesh on to relay E", Mode.SOS, a.mode.mode)
+
+        mesh.issue(Command.Kind.DOWNLOADED, target = e, by = d)
+        assertEquals(Mode.BEACON_ONLY, a.mode.mode)
     }
 }

@@ -37,15 +37,20 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
-    /** "Someone nearby needs help — tap to relay" (auto-relay fallback, SPEC §15.4). */
+    /**
+     * "Someone nearby needs help — tap to relay" (auto-relay fallback, SPEC §15.4). Accepted only through the
+     * non-exported [START_RELAY_ALIAS]: MainActivity itself is exported, so other apps could send the action too.
+     */
     private fun handle(intent: Intent?) {
-        if (intent?.action != ACTION_START_RELAY) return
+        if (intent?.action != ACTION_START_RELAY || intent.component?.className != START_RELAY_ALIAS) return
         val graph = RubbleMeshApp.graph
         if (graph.settings.role.value == Role.CIVILIAN) graph.actions.startRelay(this)
     }
 
     companion object {
         const val ACTION_START_RELAY = "app.rubblemesh.START_RELAY"
+        /** activity-alias of MainActivity with exported="false" (AndroidManifest.xml). */
+        const val START_RELAY_ALIAS = "app.rubblemesh.ui.StartRelay"
     }
 }
 
