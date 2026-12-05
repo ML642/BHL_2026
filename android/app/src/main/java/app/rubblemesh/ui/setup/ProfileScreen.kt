@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,16 +21,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.rubblemesh.location.HomeGeocoder
 import app.rubblemesh.protocol.Beacon
 import app.rubblemesh.protocol.ProfileV1
+import app.rubblemesh.ui.components.AppShapes
 import app.rubblemesh.ui.components.BigButton
 import app.rubblemesh.ui.components.Palette
-import app.rubblemesh.ui.components.PanelShape
+import app.rubblemesh.ui.components.Caption
+import app.rubblemesh.ui.components.InputField
 import app.rubblemesh.ui.components.ScreenScaffold
 import app.rubblemesh.ui.components.SectionTitle
 import kotlinx.coroutines.launch
@@ -72,7 +73,7 @@ fun ProfileScreen(
     var saving by remember { mutableStateOf(false) }
 
     ScreenScaffold("My profile", shortId, onBack = onBack, onDebug = onDebug) {
-        Text("Only rescuers can read this. It stays encrypted on your phone.", color = Palette.Muted, fontSize = 16.sp)
+        Caption("Only rescuers can read this. It stays encrypted on your phone.")
         Field("Name", name, ProfileV1.MAX_NAME) { name = it }
         Field("Birth year", birthYear, 4, KeyboardType.Number) { birthYear = it.filter(Char::isDigit) }
         Row {
@@ -97,7 +98,7 @@ fun ProfileScreen(
         CheckRow("I agree that my health data is stored encrypted on this phone and shared only with rescuers.", consent) {
             consent = it
         }
-        BigButton(if (saving) "Saving…" else "Save", if (consent) Palette.Safe else Palette.Gray, enabled = consent && !saving) {
+        BigButton(if (saving) "Saving…" else "Save", enabled = consent && !saving) {
             saving = true
             scope.launch {
                 val home = if (address.isNotBlank()) HomeGeocoder.geocode(context, address) else null
@@ -130,12 +131,11 @@ private fun Field(
     modifier: Modifier = Modifier.fillMaxWidth(),
     onChange: (String) -> Unit,
 ) {
-    OutlinedTextField(
+    InputField(
+        label = label,
         value = value,
-        onValueChange = { if (it.length <= maxLength) onChange(it) },
-        label = { Text(label) },
+        onChange = { if (it.length <= maxLength) onChange(it) },
         singleLine = maxLength <= 48,
-        textStyle = TextStyle(fontSize = 20.sp),
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         modifier = modifier,
     )
@@ -147,13 +147,13 @@ private fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Uni
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clip(PanelShape)
-            .background(Palette.Panel)
-            .clickable { onChange(!checked) }
-            .padding(horizontal = 8.dp),
+            .clip(AppShapes.Card)
+            .background(Palette.Surface)
+            .clickable(role = Role.Checkbox) { onChange(!checked) }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = checked, onCheckedChange = onChange)
-        Text(label, fontSize = 18.sp, modifier = Modifier.weight(1f))
+        Text(label, fontSize = 18.sp, lineHeight = 24.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
     }
 }

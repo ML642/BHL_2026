@@ -4,6 +4,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -12,11 +14,13 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.rubblemesh.AppGraph
 import app.rubblemesh.data.Role
 import app.rubblemesh.node.EventLog
+import app.rubblemesh.node.GuardService
 import app.rubblemesh.protocol.Command
 import app.rubblemesh.protocol.Mode
 import app.rubblemesh.protocol.NodeId
@@ -80,7 +84,11 @@ fun AppRoot(graph: AppGraph) {
                 pop()
             }
         }
-        Route.Settings -> SettingsRoute(graph, role, push, pop)
+        // Settings is a bottom sheet: the home screen stays underneath, dimmed.
+        Route.Settings -> Box(Modifier.fillMaxSize()) {
+            Home(graph, role, push)
+            SettingsRoute(graph, role, push, pop)
+        }
         is Route.Detail -> {
             val victims = rememberVictims(graph)
             val actions = rescuerActions(graph, push)
@@ -129,14 +137,16 @@ private fun Home(graph: AppGraph, role: Role?, push: (Route) -> Unit) {
             val own by graph.ownState.state.collectAsStateWithLifecycle()
             val peers by graph.meshPeers.collectAsStateWithLifecycle()
             val records by graph.store.records.collectAsStateWithLifecycle()
+            val guard by graph.guardStatus.collectAsStateWithLifecycle()
             CivilianHomeScreen(
-                CivilianUi(own, peers, records.count { it.record.isSos }, profile != null),
+                CivilianUi(own, peers, records.count { it.record.isSos }, profile != null, guard.countdownEndsAtMs),
                 shortId, openDebug,
                 onSettings = { push(Route.Settings) },
                 onSos = { graph.actions.triggerSos(context) },
                 onCancelSos = { graph.actions.cancelSos(context) },
                 onRelay = { graph.actions.startRelay(context) },
                 onRescued = { graph.actions.rescued(context) },
+                onGuardOk = { GuardService.send(context, GuardService.ACTION_OK) },
             )
         }
         !imported -> ImportKeysScreen(shortId, openDebug, onBack = { graph.settings.setRole(null) }) { bytes ->
@@ -231,8 +241,11 @@ private fun SettingsRoute(graph: AppGraph, role: Role?, push: (Route) -> Unit, p
     val peers by graph.meshPeers.collectAsStateWithLifecycle()
     val allowList by graph.settings.allowList.collectAsStateWithLifecycle()
     val demoTopology by graph.settings.demoTopology.collectAsStateWithLifecycle()
+    val autoRelay by graph.settings.autoRelay.collectAsStateWithLifecycle()
+    val guard by graph.settings.guard.collectAsStateWithLifecycle()
+    val guardStatus by graph.guardStatus.collectAsStateWithLifecycle()
     SettingsScreen(
-        SettingsUi(role, graph.settings.hqUrl, graph.settings.hqApiKey, peers, allowList, demoTopology),
+        SettingsUi(role, graph.settings.hqUrl, graph.settings.hqApiKey, peers, allowList, demoTopology, autoRelay, guard, guardStatus),
         graph.self.shortId,
         onBack = pop,
         onDebug = { push(Route.Debug) },
@@ -243,6 +256,8 @@ private fun SettingsRoute(graph: AppGraph, role: Role?, push: (Route) -> Unit, p
         },
         onAllow = graph.settings::setAllowed,
         onDemoTopology = graph.settings::setDemoTopology,
+        onAutoRelay = graph.settings::setAutoRelay,
+        onGuard = { graph.actions.setGuard(context, it) },
         onClearAllowList = graph.settings::clearAllowList,
         onReadiness = { push(Route.Readiness) },
         onEditProfile = { push(Route.EditProfile) },
@@ -254,6 +269,7 @@ private fun SettingsRoute(graph: AppGraph, role: Role?, push: (Route) -> Unit, p
         },
         onSwitchRole = {
             if (role == Role.RESCUER) graph.actions.setRescuerDuty(context, false) else graph.actions.rescued(context)
+            graph.actions.setGuard(context, false)
             graph.hqSync.unregisterAutoSync(context.applicationContext)
             graph.settings.setRole(null)
             pop()
