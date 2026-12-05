@@ -24,26 +24,37 @@ import kotlin.math.roundToInt
 /**
  * One-shot position capture (SPEC §5.3): last known fix if under 30 min old, otherwise one balanced-power fix with
  * a 10-s timeout, otherwise the profile's home position. No continuous GPS, no background location.
+ * The rescuer phone additionally takes a fresh high-accuracy fix for every HQ sync ([freshFix], SPEC §13.1).
  */
 class PositionCapture(context: Context) {
     private val app = context.applicationContext
     private val client = LocationServices.getFusedLocationProviderClient(app)
 
     suspend fun capture(profile: ProfileV1?): CapturedPosition? =
-        gpsFix()?.let { CapturedPosition(it.latitude, it.longitude, it.accuracy.roundToInt().coerceIn(1, 255), false) }
+        gpsFix()?.let { captured(it) }
             ?: homePosition(profile)
 
+    /** Rescuer only: a fix at most [FRESH_MAX_AGE_MS] old, or one new high-accuracy fix; null if none in 10 s. */
+    suspend fun freshFix(): CapturedPosition? =
+        gpsFix(FRESH_MAX_AGE_MS, Priority.PRIORITY_HIGH_ACCURACY)?.let { captured(it) }
+
+    private fun captured(it: Location) =
+        CapturedPosition(it.latitude, it.longitude, it.accuracy.roundToInt().coerceIn(1, 255), false)
+
     @SuppressLint("MissingPermission")
-    private suspend fun gpsFix(): Location? {
+    private suspend fun gpsFix(
+        maxAgeMs: Long = MAX_AGE_MS,
+        priority: Int = Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+    ): Location? {
         // "Approximate location" (Android 12+) grants only COARSE; a balanced-power fix works with it too.
         val granted = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
             .any { ContextCompat.checkSelfPermission(app, it) == PackageManager.PERMISSION_GRANTED }
         if (!granted) return null
         val last = client.lastLocation.awaitOrNull()
-        if (last != null && ageMs(last) < MAX_AGE_MS) return last
+        if (last != null && ageMs(last) < maxAgeMs) return last
         val cancel = CancellationTokenSource()
         return withTimeoutOrNull(FIX_TIMEOUT_MS) {
-            client.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cancel.token).awaitOrNull()
+            client.getCurrentLocation(priority, cancel.token).awaitOrNull()
         }.also { if (it == null) cancel.cancel() }
     }
 
@@ -55,6 +66,8 @@ class PositionCapture(context: Context) {
 
     private companion object {
         const val MAX_AGE_MS = 30 * 60 * 1000L
+        /** Auto-sync runs at most every 10 s, so an older fix would show a walking rescuer in the wrong place. */
+        const val FRESH_MAX_AGE_MS = 10_000L
         const val FIX_TIMEOUT_MS = 10_000L
     }
 }

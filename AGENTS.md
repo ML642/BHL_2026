@@ -54,7 +54,7 @@ If this file and `docs/SPEC.md` disagree, SPEC wins. Report the mismatch.
 | Mesh transport | Google Nearby Connections API, strategy `P2P_CLUSTER` |
 | Beacon | BLE legacy, non-connectable `AdvertisingSet` (27-byte manufacturer payload) + filtered `BluetoothLeScanner` |
 | Crypto | Google Tink (one pinned version): HPKE X25519/HKDF-SHA256/AES-128-GCM for profiles; Ed25519 (raw) for node records and rescuer commands; Keystore-backed AEAD for local data |
-| Location | `FusedLocationProviderClient` (once, at trigger); `Sensor.TYPE_PRESSURE` only in stretch Guard mode |
+| Location | `FusedLocationProviderClient`: civilian once, at trigger; rescuer a fresh fix on every HQ sync (SPEC §13.1). `Sensor.TYPE_PRESSURE` only in stretch Guard mode |
 | Backend | Spring Boot 3, Java 21, H2 (file mode), REST + SSE |
 | Dashboard | Static HTML/JS, Leaflet |
 
@@ -105,7 +105,9 @@ On Windows PowerShell use `.\gradlew.bat` instead of `./gradlew`.
    A wire-format change means: change `/protocol`, bump `Protocol.VERSION`, update `docs/SPEC.md` in the same commit.
 5. UI: high contrast, large touch targets (≥ 56 dp), SOS reachable in one tap, no text walls.
    Assume the user is stressed, wearing gloves, or in poor light.
-6. Battery matters: no polling loops, no wake locks, no continuous GPS, no timer-driven BLE scans.
+6. Battery matters: no polling loops, no wake locks, no timer-driven BLE scans. No continuous GPS on civilian
+   phones. The rescuer phone may use GPS: one fresh fix per HQ sync (manual and automatic), never a
+   location-updates subscription.
 7. Keep functions small and code readable — judges review the code.
 8. Write commit messages in English, imperative mood.
 

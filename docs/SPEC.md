@@ -197,6 +197,8 @@ This is correct as long as the victim is within ~3.5 km of the rescuer.
 
 ### 5.3 Capture at trigger (once, no continuous GPS)
 
+This section is about the civilian phone. The rescuer phone also takes a fresh fix for every HQ sync (§13.1).
+
 1. `FusedLocationProviderClient.getLastLocation()`. If it is older than 30 min or null, call
    `getCurrentLocation(PRIORITY_BALANCED_POWER_ACCURACY)` with a 10 s timeout.
 2. If that fails and the profile has a home position, use it (`accuracy = 0`).
@@ -511,8 +513,13 @@ Optional `links` (RSSI neighbour graph, §14), next to `victims`:
 ]
 ```
 
-Optional `rescuer`: the rescuer phone's own one-shot GPS fix (taken on opening the list, Start search and Sync;
-no continuous GPS). Omitted without a fix or when the fix is only the profile's home address.
+Optional `rescuer`: the rescuer phone's own GPS position. Every sync, manual or automatic (§12), first takes a
+fresh fix: last known location if under 10 s old, else `getCurrentLocation(PRIORITY_HIGH_ACCURACY)` with a 10 s
+timeout. The same fix is used to decode the victims' positions in that upload. Omitted when no fix came in time
+(HQ then keeps the previous one and its time), and never filled from the profile's home address. No
+location-updates subscription: auto-sync runs only when the mesh brings news, at most every 10 s, while on duty.
+Without background-location permission Android may refuse a fix while the app is not visible; that sync then
+goes out without `rescuer`.
 
 ```json
 "rescuer": { "lat": 52.2301, "lon": 21.0119, "accuracyM": 12 }
@@ -599,7 +606,8 @@ Array of `{ rescuerId, lat, lon, accuracyM, updatedAt }`, one per rescuer phone 
   for Bluetooth on, Location on (on some Android versions Nearby discovery silently fails without it),
   permissions granted, battery optimisation disabled, keys present.
 - Demo phones: disable battery optimisation manually (Samsung/Xiaomi kill background apps).
-- No wake locks, no polling loops, no continuous GPS. BLE duty cycling is done by the controller (§4.3).
+- No wake locks, no polling loops, no continuous GPS on civilian phones; the rescuer phone takes one fix per HQ
+  sync (§13.1). BLE duty cycling is done by the controller (§4.3).
 
 ### 15.2 SOS UX
 

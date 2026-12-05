@@ -34,7 +34,8 @@ sealed interface SyncStatus {
 
 /**
  * Uploads derived victim fields to HQ (SPEC §13.1): score, tags, position, status, plus the RSSI neighbour graph
- * and this rescuer phone's own GPS fix for the dashboard map. Never the profile.
+ * and a fresh GPS fix of this rescuer phone, taken for every sync (manual and automatic), for the dashboard map.
+ * Never the profile.
  * Runs on demand (Sync button), whenever a network becomes available, and while on duty whenever the mesh brings
  * news (at most once per [MIN_INTERVAL_MS]). Event-driven: nothing runs while nothing changes.
  */
@@ -46,8 +47,8 @@ class HqSync(
     private val victims: () -> List<VictimItem>,
     /** RSSI neighbour graph for the dashboard (SPEC §14). */
     private val links: () -> List<MeshLink>,
-    /** This phone's last one-shot fix (no continuous GPS); sent as `rescuer` so HQ can draw the team. */
-    private val rescuerPosition: () -> CapturedPosition?,
+    /** Takes a fresh fix of this phone, or null when there is none; sent as `rescuer` so HQ can draw the team. */
+    private val locate: suspend () -> CapturedPosition?,
     private val scope: CoroutineScope,
 ) {
     private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
@@ -69,10 +70,12 @@ class HqSync(
         }
         _status.value = SyncStatus.Running
         scope.launch {
+            // First the fix: victim positions are decoded against it (SPEC §5.2). No fix: HQ keeps the last one.
+            val here = locate()
             // SOS victims, plus retired (IDLE) records so HQ learns about a cancelled SOS or a rescued person.
             val items = victims().filter { it.isSos || it.mode == Mode.IDLE }
             _status.value = try {
-                SyncStatus.Done(post(buildBody(items, links(), rescuerPosition())), System.currentTimeMillis())
+                SyncStatus.Done(post(buildBody(items, links(), here)), System.currentTimeMillis())
             } catch (e: Exception) { // IO, bad URL, bad JSON: all mean "not synced", shown to the rescuer
                 SyncStatus.Failed(e.message ?: e.javaClass.simpleName)
             }

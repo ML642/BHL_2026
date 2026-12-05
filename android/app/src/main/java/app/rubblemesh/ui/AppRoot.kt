@@ -192,12 +192,7 @@ private fun RescuerHome(graph: AppGraph, push: (Route) -> Unit) {
             graph.actions.setRescuerDuty(context, on)
             if (on) graph.scope.launch { graph.positionCapture.capture(null)?.let { graph.rescuerPosition.value = it } }
         },
-        onSync = {
-            graph.scope.launch {
-                graph.positionCapture.capture(null)?.let { graph.rescuerPosition.value = it }
-                graph.hqSync.syncNow()
-            }
-        },
+        onSync = graph.hqSync::syncNow, // takes a fresh GPS fix itself
         onMeshGraph = { push(Route.MeshGraph) },
         onOpen = { push(Route.Detail(it.nodeId)) },
         onDownloaded = actions.downloaded,

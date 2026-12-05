@@ -71,7 +71,7 @@ class AppGraph(app: Application) {
     /** Guard mode state for the UI; written by GuardService. */
     val guardStatus = MutableStateFlow(GuardStatus())
 
-    /** Rescuer's own position, captured once per list visit or sync: no continuous GPS. */
+    /** Rescuer's own position: captured on opening the list and on Start search, refreshed by every HQ sync. */
     val rescuerPosition = MutableStateFlow<CapturedPosition?>(null)
 
     val victimBoard = VictimBoard(store, rescuerKeys)
@@ -85,7 +85,7 @@ class AppGraph(app: Application) {
             victimBoard.items(store.records.value, sightings.sightings.value, rescuerPosition.value, System.currentTimeMillis() / 1000)
         },
         links = { MeshLinks.collect(store.records.value, sightings.sightings.value, self, SystemClock.elapsedRealtime()) },
-        rescuerPosition = { rescuerPosition.value },
+        locate = { positionCapture.freshFix()?.also { rescuerPosition.value = it } },
         scope = scope,
     )
 
