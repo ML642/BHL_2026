@@ -13,7 +13,6 @@ Poszukiwanie osób pod gruzami: SOS przekazywane przez pobliskie telefony, chron
 [Problem](#problem) · [Rozwiązanie](#rozwiązanie) · [Interfejs](#interfejs) · [Architektura](#architektura) · [Technologie](#technologie) · [Uruchomienie](#uruchomienie)
 
 
-*Prototyp hackathonowy. Ilustracja przygotowana do prezentacji projektu.*
 
 </div>
 
