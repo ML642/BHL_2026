@@ -60,20 +60,12 @@ Jeden APK łączy role Civilian i Rescuer. Odszyfrowywanie jest dostępne po zai
 
 ### Android: SOS i pomoc sąsiadom
 
-![Koncepcyjne ekrany SOS i przekazywania sygnałów z prezentacji](docs/readme/civilian-concept.png)
-
-*Makieta z prezentacji, a nie zrzut ekranu z APK. Obecny interfejs Compose używa czerwono-białej palety, dużych przycisków i krótkich komunikatów. Rzeczywiste zrzuty ekranu z Androida nie zostały jeszcze dodane do repozytorium.*
-
 - **SOS:** jedno naciśnięcie, 5 sekund na anulowanie i czytelny status wysyłania.
 - **Relay:** przekazywanie cudzych sygnałów bez dostępu do treści profili.
 - **Rescuer:** lista poszkodowanych, karta potrzeb i przejście do poszukiwania.
 - **Finder:** zmiany siły sygnału BLE, wskazówki dźwiękowe i polecenie Ring.
 
 ### HQ: graf sieci i lista poszkodowanych
-
-![Zrzut ekranu panelu WWW RubbleMesh HQ z danymi demonstracyjnymi](docs/readme/hq-dashboard.png)
-
-*Zrzut rzeczywistego interfejsu HTML/JS z `backend/src/main/resources/static`, uruchomionego lokalnie z danymi syntetycznymi. Przedstawia sposób wyświetlania danych, a nie wyniki testów terenowych ani synchronizację na żywo.*
 
 Panel pokazuje priorytet, stan i ostatnie informacje o urządzeniach. Statusy akcji: **DETECTED → TEAM_ASSIGNED → EXTRACTED**. Graf przedstawia obserwacje sąsiadów BLE; rozmieszczenie węzłów na grafie nie jest mapą ich fizycznych współrzędnych.
 
@@ -223,8 +215,6 @@ W Settings włącz ograniczenie połączeń do wybranych sąsiadów na każdym t
 4. Naciśnij **Mark downloaded**: polecenie przechodzi `D → C → B → A`; po potwierdzeniu wszystkich przechowywanych SOS telefon A przechodzi do **BEACON_ONLY**.
 5. Otwórz **Find**, zbliż się do A i pokaż zmianę sygnału; naciśnij **Ring**, aby uruchomić syrenę i sygnał świetlny.
 6. Wykonaj **Sync**, otwórz HQ i zmień status z **DETECTED** na **TEAM_ASSIGNED**.
-
-Pełny scenariusz i podział ról: [`docs/PLAN.md`](docs/PLAN.md#demo-script-5-min).
 
 ## Dodatkowe scenariusze
 
