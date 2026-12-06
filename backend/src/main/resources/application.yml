@@ -4,6 +4,9 @@ server:
   address: 0.0.0.0
 
 spring:
+  config:
+    # Local secrets (ANTHROPIC_API_KEY, RM_API_KEY) from backend/.env, git-ignored. Real env vars still work.
+    import: optional:file:.env[.properties]
   datasource:
     # File DB in backend/data/ (git-ignored). Survives restarts during the demo.
     url: jdbc:h2:file:./data/hq

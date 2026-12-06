@@ -672,6 +672,12 @@ Not pushed over SSE: the dashboard fetches it only when the operator opens a pro
   rescuer fix); a record link is current while it is in its node's newest record, a rescuer's own sighting for 3 min.
   An edge is live when it is current and both its nodes are live. Plain SVG, no library.
   It needs no GPS, so it works indoors where the map has no points.
+- **AI analysis** (tab, optional, needs internet and `ANTHROPIC_API_KEY` on the HQ machine): `GET /api/ai/input`
+  shows what would be sent (counts, model, the exact text); `POST /api/ai/analyze` sends it to Claude
+  (`claude-opus-5-5`, structured output, server-side refusal fallback) and returns a summary, who to send a team to
+  next, clusters one team can take, and alerts. Only fields HQ already stores go out (score, tags, mode, status,
+  timing, battery, floor, fall, position, RSSI, neighbour links): never a profile, plaintext or encrypted. One analysis
+  at a time; ids the model invents are dropped. Advisory only: the score order stays the source of priority.
 - **Live updates:** over SSE, with a fallback to polling `GET /api/victims`, `GET /api/links` and `GET /api/rescuers` every 5 s if SSE
   drops.
 - **Map tiles:** OSM tiles need internet. Keep a static screenshot of the map as a fallback slide.

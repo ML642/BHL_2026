@@ -1,5 +1,7 @@
 # Secrets — rescuer key bundle must never be committed
 keys/private/
+# Local secrets for HQ (Anthropic API key, RM_API_KEY)
+.env
 
 # HQ database
 backend/data/

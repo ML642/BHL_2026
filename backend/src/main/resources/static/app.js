@@ -433,6 +433,140 @@ document.getElementById('profile-close').onclick = () => document.getElementById
 // Plaintext lives in the DOM only while the dialog is open.
 document.getElementById('profile-dialog').onclose = () => document.getElementById('profile-body').replaceChildren();
 
+// ---------------------------------------------------------------- AI analysis (SPEC §14)
+// HQ sends Claude only what it already stores (score, tags, floor, position, battery, timing): never a profile.
+// Advisory: the score-ordered list stays the source of priority.
+
+let lastAi = null; // last result, kept while the page is open
+
+async function loadAiInput() {
+  try {
+    const input = await (await api('/api/ai/input')).json();
+    document.getElementById('ai-ready').textContent =
+      `Data prepared: ${input.victims} victims, ${input.detected} waiting for a team · ${input.model} · ` +
+      'HQ fields only, no profiles' + (input.apiKeyConfigured ? '' : ' · ANTHROPIC_API_KEY is not set on HQ');
+    document.getElementById('ai-prompt').textContent = input.prompt;
+    document.getElementById('ai-run').disabled = input.victims === 0;
+  } catch (e) {
+    document.getElementById('ai-ready').textContent = `HQ not reachable: ${e.message}`;
+  }
+  renderAi();
+}
+
+async function runAi() {
+  const button = document.getElementById('ai-run');
+  button.disabled = true;
+  button.textContent = 'Analyzing…';
+  setAiStatus('Claude is reading the situation… up to a minute.');
+  try {
+    const res = await fetch('/api/ai/analyze', { method: 'POST', headers: { 'X-Api-Key': apiKey() } });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `http ${res.status}`);
+    lastAi = { ...body, at: Date.now() };
+    setAiStatus(null);
+  } catch (e) {
+    setAiStatus(`Analysis failed: ${e.message}`);
+  }
+  button.disabled = false;
+  button.textContent = lastAi ? 'Analyze again' : 'Analyze';
+  renderAi();
+}
+
+function setAiStatus(text) {
+  const status = document.getElementById('ai-status');
+  status.hidden = !text;
+  status.textContent = text || '';
+}
+
+/** A clickable short id with the victim's current status colour; opens it on the map. */
+function victimChip(nodeId) {
+  const v = victims.get(nodeId);
+  const chip = el('button', 'vchip', shortId(nodeId));
+  chip.type = 'button';
+  if (v) chip.style.borderColor = STATUS_COLOR[v.status];
+  chip.title = v ? `${STATUS_LABEL[v.status]} · score ${livePriority(v)} · show on map` : 'no longer at HQ';
+  chip.onclick = () => focusOnMap(nodeId);
+  return chip;
+}
+
+/** Model text may still carry full 12-hex ids: show them as the short ids used everywhere else. */
+function shortIdsIn(text) {
+  return (text || '').replace(/\b[0-9a-f]{12}\b/g, (id) => shortId(id));
+}
+
+const TAG_WORDS = /(CHILD|ELDERLY|CRITICAL_MEDICATION|PREGNANT|REDUCED_MOBILITY|HEARING_IMPAIRED)/g;
+
+/** Model text as a paragraph, with profile tags shown as the same pills as on the victim cards. Text nodes only. */
+function aiText(text, cls = '') {
+  const p = el('p', cls);
+  const source = shortIdsIn(text);
+  let at = 0;
+  for (const match of source.matchAll(TAG_WORDS)) {
+    p.append(source.slice(at, match.index), el('span', 'tag inline', match[1].replace('_', ' ')));
+    at = match.index + match[1].length;
+  }
+  p.append(source.slice(at));
+  return p;
+}
+
+function aiCard(title, cls, items, empty) {
+  const card = el('section', `ai-card ${cls}`);
+  const head = el('h3', '', title);
+  if (items.length) head.append(el('span', 'count', String(items.length)));
+  card.append(head);
+  if (!items.length) card.append(el('p', 'ai-none', empty));
+  else { const list = el('ol', ''); list.append(...items); card.append(list); }
+  return card;
+}
+
+function nextItem(n, i) {
+  const li = el('li', 'ai-item');
+  const body = el('div', 'body');
+  body.append(victimChip(n.nodeId), aiText(n.reason));
+  li.append(el('span', 'rank', String(i + 1)), body);
+  return li;
+}
+
+function clusterItem(c) {
+  const li = el('li', 'ai-item');
+  const body = el('div', 'body');
+  const chips = el('div', 'chips');
+  chips.append(...c.nodeIds.map(victimChip));
+  body.append(el('b', '', shortIdsIn(c.title)), chips, aiText(c.suggestion));
+  li.append(body);
+  return li;
+}
+
+const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
+
+function alertItem(al) {
+  const severity = al.severity in SEVERITY_ORDER ? al.severity : 'low';
+  const li = el('li', `ai-item alert ${severity}`);
+  const body = el('div', 'body');
+  if (al.nodeId) body.append(victimChip(al.nodeId));
+  body.append(aiText(al.message));
+  li.append(el('span', 'severity', severity.toUpperCase()), body);
+  return li;
+}
+
+/** Text nodes only: the answer is model output. */
+function renderAi() {
+  const root = document.getElementById('ai-result');
+  if (!lastAi) { root.replaceChildren(); return; }
+  const a = lastAi.analysis;
+  const alerts = [...a.alerts].sort((x, y) => (SEVERITY_ORDER[x.severity] ?? 3) - (SEVERITY_ORDER[y.severity] ?? 3));
+  const summary = el('div', 'ai-summary');
+  summary.append(el('span', 'label', 'Situation'), aiText(a.summary));
+  const grid = el('div', 'ai-grid');
+  grid.append(
+    aiCard('Send a team next', 'next', a.nextRescues.map(nextItem), 'No victim waiting.'),
+    aiCard('One team, several people', 'clusters', a.clusters.map(clusterItem), 'No groups found.'),
+    aiCard('Check', 'alerts', alerts.map(alertItem), 'Nothing to check.'));
+  root.replaceChildren(summary, grid);
+}
+
+document.getElementById('ai-run').onclick = runAi;
+
 // ---------------------------------------------------------------- map
 
 function initMap() {
@@ -724,13 +858,13 @@ function renderGraph() {
 
 function showView(next) {
   view = next;
-  ['map', 'mesh', 'people'].forEach((name) => {
+  ['map', 'mesh', 'people', 'ai'].forEach((name) => {
     document.getElementById(`view-${name}`).classList.toggle('active', next === name);
     document.getElementById(name).hidden = next !== name;
   });
   document.getElementById('map-tools').hidden = next !== 'map';
   // People shows the same victims as the side list, so the list gives way and its status filter moves along.
-  document.querySelector('aside').hidden = next === 'people';
+  document.querySelector('aside').hidden = next === 'people' || next === 'ai';
   const filter = document.getElementById('status-filter');
   if (next === 'people') document.getElementById('people').prepend(filter);
   else document.getElementById('list').before(filter);
@@ -739,11 +873,13 @@ function showView(next) {
   if (next === 'map' && map) { map.invalidateSize(); fitOnce(); }
   renderGraph();
   renderPeople();
+  if (next === 'ai') loadAiInput();
 }
 
 document.getElementById('view-map').onclick = () => showView('map');
 document.getElementById('view-mesh').onclick = () => showView('mesh');
 document.getElementById('view-people').onclick = () => showView('people');
+document.getElementById('view-ai').onclick = () => showView('ai');
 
 // ---------------------------------------------------------------- start
 

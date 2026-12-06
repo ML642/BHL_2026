@@ -27,6 +27,8 @@ dependencies {
     implementation("app.rubblemesh:protocol")
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-jdbc")
+    // AI analysis tab (SPEC §14): HQ-side only, needs ANTHROPIC_API_KEY and internet; everything else works without it.
+    implementation("com.anthropic:anthropic-java:3.16.0")
     runtimeOnly("com.h2database:h2")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
