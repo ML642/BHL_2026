@@ -7,9 +7,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 class PeerPolicyTest {
-    private val policy = PeerPolicy()
+    private val policy = PeerPolicy(jitterMs = 0)
     private val small = NodeId.fromHex("0100000000aa")
     private val big = NodeId.fromHex("ff00000000aa")
     private val other = NodeId.fromHex("5500000000aa")
@@ -18,9 +19,21 @@ class PeerPolicyTest {
     fun onlyTheSmallerNodeIdInitiatesAtOnce() {
         assertTrue(policy.isInitiator(small, big))
         assertFalse(policy.isInitiator(big, small))
-        assertEquals(0L, policy.initiateAt(small, big, seenSince = 1_000, retryAt = 0))
-        assertEquals("larger waits 20 s for a call", 21_000L, policy.initiateAt(big, small, seenSince = 1_000, retryAt = 0))
-        assertEquals("backoff still applies", 50_000L, policy.initiateAt(small, big, seenSince = 1_000, retryAt = 50_000))
+        val fallbackAt = 1_000 + policy.fallbackDelay()
+        assertEquals(0L, policy.initiateAt(small, big, fallbackAt, retryAt = 0))
+        assertEquals("larger waits 20 s for a call", 21_000L, policy.initiateAt(big, small, fallbackAt, retryAt = 0))
+        assertEquals("backoff still applies", 50_000L, policy.initiateAt(small, big, fallbackAt, retryAt = 50_000))
+    }
+
+    @Test
+    fun jitterAddsUpTo5sToBackoffAndFallback() {
+        val jittered = PeerPolicy(random = Random(42))
+        val retries = List(200) { jittered.retryDelay(3) }
+        val fallbacks = List(200) { jittered.fallbackDelay() }
+        assertTrue(retries.all { it in 9_000L..14_000L })
+        assertTrue(fallbacks.all { it in 20_000L..25_000L })
+        assertTrue("phones must not retry in lockstep", retries.distinct().size > 50)
+        assertTrue(fallbacks.distinct().size > 50)
     }
 
     @Test

@@ -361,7 +361,8 @@ On discovering peer `P`:
 3. If `P`'s latest BLE beacon `dataHash` equals mine and nothing new has arrived since the last session with `P`, skip.
 4. If a session with `P` ended less than 15 s ago, wait, unless something new has arrived locally since then.
 5. **Tie-break:** only the node with the smaller `nodeId` (unsigned, byte by byte) calls `requestConnection`.
-   Fallback: if the larger node has seen `P` for more than 20 s with no incoming connection, it initiates.
+   Fallback: if the larger node has seen `P` for more than 20 s (+ 0–5 s random jitter) with no incoming connection,
+   it initiates.
 
 ### 9.3 Session
 
@@ -412,17 +413,20 @@ dataHash = SHA-256(input)[0..4)
   Key peers by `nodeId` (from `endpointInfo`) and never open a second connection to a `nodeId` that is
   already connected or connecting.
 - **Retries:** if `requestConnection` fails or a connection drops, retry with backoff 3 s, 6 s, 9 s … capped at
-  30 s, for as long as the endpoint stays discovered. Reset the counter on success; cancel pending retries in
-  `onEndpointLost`. A peer found under a new `endpointId` (it restarted its radio) starts again with no backoff.
-- **Call over BLE only** (`ConnectionOptions.setLowPower(true)`), with no fallback: over Bluetooth Classic, Nearby
-  opens an encrypted RFCOMM socket and Android shows a pairing dialog on both phones; the call hangs until someone
-  taps "Pair". A BLE connection needs no pairing; our frames are small enough for BLE throughput. An endpoint heard
-  only over Wi-Fi LAN (gone stale when Wi-Fi dropped) has no BLE route: the call fails at once and backs off.
-  Advertising and discovery stay at full power: their `setLowPower` also lowers TX power and the scan duty cycle,
-  and phones side by side did not find each other in 20 s.
-- **One outgoing call at a time, 15 s timeout:** a `requestConnection` that does not connect does not fail by itself;
+  30 s, plus 0–5 s random jitter drawn once per retry, for as long as the endpoint stays discovered. The jitter keeps
+  two phones from calling each other, or the same third phone, in lockstep: a phone placing a Bluetooth call cannot
+  answer one (field logs: every failed call overlapped an outgoing call of the callee). Reset the counter on success;
+  cancel pending retries in `onEndpointLost`. A peer found under a new `endpointId` (it restarted its radio) starts again with no backoff.
+- **Call over every medium** (default `ConnectionOptions`): Nearby picks Bluetooth Classic, BLE or Wi-Fi LAN.
+  BLE-only calls (`setLowPower(true)`) never connected between a Galaxy M32 and a Lenovo Tab M11 (L2CAP and GATT
+  both failed on both sides), while Bluetooth Classic linked in ~3 s with Wi-Fi off and Wi-Fi LAN in ~1 s. Some
+  phones may still show a Bluetooth pairing dialog on a Classic call (seen in an earlier field test, not on this pair):
+  a known limitation. Advertising and discovery stay at full power: their `setLowPower` also lowers TX power and the
+  scan duty cycle, and phones side by side did not find each other in 20 s.
+- **One outgoing call at a time, 10 s timeout:** a `requestConnection` that does not connect does not fail by itself;
   it hangs until cancelled, and parallel calls hang together while the phone stops answering others. Links that work
-  come up in under a second.
+  come up in under 4 s. When several peers are due, the one with the fewest failed calls goes first, so an
+  unreachable phone does not hold the radio while a reachable one waits.
 - **Incoming calls win:** when all slots are taken and a peer calls us, our own pending call is cancelled (not counted
   as a failure) to make room, before a quiet link is rotated out. A call from a peer we are calling under an older
   `endpointId` also replaces that call.
