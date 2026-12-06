@@ -152,5 +152,4 @@ aside { flex: 1; min-width: 340px; padding: 16px; overflow-y: auto; }
 #profile-dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 12px; font-size: 17px; }
 #profile-dialog dt { color: var(--muted); }
 #profile-dialog dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
-#profile-dialog .profile-note { color: var(--muted); font-size: 13px; }
 #profile-close { min-height: 44px; width: 100%; font: 700 16px system-ui, sans-serif; border: 0; border-radius: 6px; cursor: pointer; }
