@@ -9,7 +9,6 @@ const STATUS_LABEL = { DETECTED: 'Detected', TEAM_ASSIGNED: 'Team assigned', EXT
 
 const STALE_LINK_S = 600; // a node not heard of for 10 min drops out of the live mesh
 const RESCUER_LINK_S = 180; // a rescuer phone reports what it heard in the last 2 min, plus sync slack
-const MESH_MODES = new Set(['SOS', 'RELAY', 'RESCUER']); // IDLE and BEACON_ONLY phones no longer gossip
 const RESCUER_COLOR = '#1e88e5';
 const STALE_RESCUER_S = 1800; // a fix older than 30 min is drawn faded: the team has probably moved on
 const SHOW_RESCUERS_STORAGE = 'rm.showRescuers';
@@ -477,11 +476,17 @@ function lastHeard(id, edgeList) {
   return at;
 }
 
-/** Live mesh members: heard of in the last 10 min and still in a gossiping mode. */
+/**
+ * Live nodes: heard of in the last 10 min and still taking part. A BEACON_ONLY victim stays live: it no longer
+ * gossips, but it is still waiting for rescue and still beaconing. Faded: IDLE (SOS cancelled, relay stopped) and
+ * victims marked Extracted.
+ */
 function liveNodes(ids, edgeList, latest, now) {
   return new Set(ids.filter((id) => {
-    const mode = victims.get(id)?.mode ?? latest.get(id)?.mode ?? 'RELAY';
-    return MESH_MODES.has(mode) && now - lastHeard(id, edgeList) <= STALE_LINK_S;
+    const victim = victims.get(id);
+    if (victim?.status === 'EXTRACTED') return false;
+    const mode = victim?.mode ?? latest.get(id)?.mode ?? 'RELAY';
+    return mode !== 'IDLE' && now - lastHeard(id, edgeList) <= STALE_LINK_S;
   }));
 }
 
@@ -550,15 +555,20 @@ function edgeGroup(e, live) {
   return g;
 }
 
+function nodeShape(kind, p, cls, fill) {
+  return kind === 'rescuer'
+    ? svg('rect', { class: cls, x: p.x - 20, y: p.y - 20, width: 40, height: 40, rx: 6, fill })
+    : svg('circle', { class: cls, cx: p.x, cy: p.y, r: kind === 'victim' ? 24 : 20, fill });
+}
+
 function nodeGroup(id, kind, live) {
   const p = layout.get(id);
-  const shape = kind === 'rescuer'
-    ? svg('rect', { class: 'node', x: p.x - 20, y: p.y - 20, width: 40, height: 40, rx: 6, fill: nodeColor(kind, id) })
-    : svg('circle', { class: 'node', cx: p.x, cy: p.y, r: kind === 'victim' ? 24 : 20, fill: nodeColor(kind, id) });
+  const shape = nodeShape(kind, p, 'node', nodeColor(kind, id));
   const label = kind === 'victim' ? `${kind} · score ${livePriority(victims.get(id))}` : kind;
   shape.append(svg('title', {}, `${shortId(id)} · ${label}${live ? '' : ' · not in the live mesh'}`));
   const g = svg('g', { class: live ? 'node-group live' : 'node-group faded' });
-  g.append(shape, svg('text', { class: 'node-label', x: p.x, y: p.y }, shortId(id)));
+  // Opaque backing: a faded node must hide the edges behind it, not let them show through.
+  g.append(nodeShape(kind, p, 'node-bg', '#111'), shape, svg('text', { class: 'node-label', x: p.x, y: p.y }, shortId(id)));
   return g;
 }
 

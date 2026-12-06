@@ -74,7 +74,7 @@ main { flex: 1; display: flex; min-height: 0; }
 #graph .edge-group.live .edge-label { fill: #fff; font-weight: 700; }
 #graph .edge-group.faded { opacity: 0.25; }
 #graph .edge-group.faded .edge { stroke-dasharray: 6 6; }
-#graph .node-group.faded { opacity: 0.3; }
+#graph .node-group.faded .node, #graph .node-group.faded .node-label { opacity: 0.3; }
 #graph .node-group.live .node { stroke: #fff; stroke-width: 3; }
 #graph .node { stroke: #000; stroke-width: 2; }
 #graph .node-label { fill: #fff; font: 700 13px monospace; text-anchor: middle; dominant-baseline: central; pointer-events: none; }

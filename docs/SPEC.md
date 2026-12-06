@@ -658,8 +658,9 @@ Not pushed over SSE: the dashboard fetches it only when the operator opens a pro
   when it closes. Needs a browser with WebCrypto X25519 (Firefox 130+, Chrome 133+, Safari 17+).
 - **Mesh graph** (tab next to the map): who hears whom over BLE. Nodes: victims (status colour), relays (grey),
   rescuers (blue squares). Both directions of a pair merge into one edge labelled with the best RSSI; a stronger
-  signal pulls the nodes closer in a force layout. The live mesh is drawn bright, the rest faded: a node is live while it
-  is in mode `SOS`/`RELAY`/`RESCUER` and HQ had news of it in the last 10 min (a current link, a beacon sighting, a
+  signal pulls the nodes closer in a force layout. The live mesh is drawn bright, the rest faded: a node is live while HQ
+  had news of it in the last 10 min, it is not `IDLE` and, for a victim, not `Extracted` (a `BEACON_ONLY` victim
+  stays live: it still waits for rescue) (a current link, a beacon sighting, a
   rescuer fix); a record link is current while it is in its node's newest record, a rescuer's own sighting for 3 min.
   An edge is live when it is current and both its nodes are live. Plain SVG, no library.
   It needs no GPS, so it works indoors where the map has no points.
