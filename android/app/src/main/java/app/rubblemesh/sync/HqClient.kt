@@ -40,7 +40,7 @@ sealed interface SyncStatus {
 /**
  * Uploads derived victim fields to HQ (SPEC §13.1): score, tags, position, status, plus the RSSI neighbour graph
  * and a fresh GPS fix of this rescuer phone, taken for every sync (manual and automatic), for the dashboard map.
- * Never the profile.
+ * The profile only as the record's ciphertext, which HQ cannot open.
  * Runs on demand (Sync button), whenever a network becomes available, while on duty whenever the mesh brings
  * news (at most once per [MIN_INTERVAL_MS]), and while on duty with the app visible every [PERIOD_MS]
  * ([syncPeriodically]), so the rescuer's dot on the HQ map follows them.
@@ -56,6 +56,8 @@ class HqSync(
     /** Takes a fresh fix of this phone, or null when there is none; sent as `rescuer` so HQ can draw the team. */
     private val locate: suspend () -> CapturedPosition?,
     private val scope: CoroutineScope,
+    /** Called after a successful upload with the uploaded victims HQ confirmed it stored (`stored`, SPEC §13.1). */
+    private val onStored: (List<VictimItem>) -> Unit = {},
 ) {
     private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
     private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
@@ -82,10 +84,15 @@ class HqSync(
             val here = locate()
             // SOS victims, plus retired (IDLE) records so HQ learns about a cancelled SOS or a rescued person.
             val items = victims().filter { it.isSos || it.mode == Mode.IDLE }
-            _status.value = try {
-                SyncStatus.Done(post(buildBody(items, links(), here)), System.currentTimeMillis())
+            val answer = try {
+                post(buildBody(items, links(), here))
             } catch (e: Exception) { // IO, bad URL, bad JSON: all mean "not synced", shown to the rescuer
-                SyncStatus.Failed(e.message ?: e.javaClass.simpleName)
+                _status.value = SyncStatus.Failed(e.message ?: e.javaClass.simpleName)
+                null
+            }
+            if (answer != null) {
+                _status.value = SyncStatus.Done(answer.accepted, System.currentTimeMillis())
+                onStored(items.filter { it.nodeId.hex in answer.stored })
             }
             if (rerun) {
                 rerun = false
@@ -161,7 +168,9 @@ class HqSync(
                     .put("tags", JSONArray(v.tags.map { it.name }))
                     .put("basePriority", v.basePriority)
                     .put("observedAt", v.observedAt)
-                    .put("lastRssi", v.lastRssi ?: JSONObject.NULL),
+                    .put("lastRssi", v.lastRssi ?: JSONObject.NULL)
+                    // Ciphertext exactly as gossiped: HQ cannot open it (SPEC §13.1).
+                    .put("profileCt", v.profileCt ?: JSONObject.NULL),
             )
         }
         val links = JSONArray()
@@ -187,7 +196,10 @@ class HqSync(
         return body.toString()
     }
 
-    private suspend fun post(body: String): Int = withContext(Dispatchers.IO) {
+    /** HQ's answer: how many victims it accepted, and which (node ids, hex; empty from an older HQ). */
+    private class Answer(val accepted: Int, val stored: Set<String>)
+
+    private suspend fun post(body: String): Answer = withContext(Dispatchers.IO) {
         val url = URL("${hqUrl().trimEnd('/')}/api/sync")
         val wifi = wifiNetwork()
         if (wifi != null) {
@@ -201,7 +213,7 @@ class HqSync(
         postOver(url.openConnection() as HttpURLConnection, body)
     }
 
-    private fun postOver(connection: HttpURLConnection, body: String): Int {
+    private fun postOver(connection: HttpURLConnection, body: String): Answer {
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = TIMEOUT_MS
@@ -213,7 +225,9 @@ class HqSync(
             val code = connection.responseCode
             if (code != 200) throw HqRejected("HQ answered $code")
             val response = connection.inputStream.use { String(it.readBytes()) }
-            return JSONObject(response).optInt("accepted", 0)
+            val json = JSONObject(response)
+            val stored = json.optJSONArray("stored")
+            return Answer(json.optInt("accepted", 0), (0 until (stored?.length() ?: 0)).map { stored!!.getString(it) }.toSet())
         } finally {
             connection.disconnect()
         }

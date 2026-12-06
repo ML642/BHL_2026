@@ -56,10 +56,11 @@ data class SettingsUi(
     val autoRelay: Boolean,
     val guard: Boolean,
     val guardStatus: GuardStatus,
+    val autoDownloaded: Boolean = false,
 )
 
 /**
- * Settings: HQ connection (rescuer), auto-relay and Guard mode (civilian, SPEC §15.4), nearby phones and the demo
+ * Settings: HQ connection and auto-downloaded (rescuer), auto-relay and Guard mode (civilian, SPEC §15.4), nearby phones and the demo
  * topology (SPEC §16), readiness, profile, role.
  */
 @Composable
@@ -73,6 +74,7 @@ fun SettingsScreen(
     onDemoTopology: (Boolean) -> Unit,
     onAutoRelay: (Boolean) -> Unit,
     onGuard: (Boolean) -> Unit,
+    onAutoDownloaded: (Boolean) -> Unit,
     onClearAllowList: () -> Unit,
     onReadiness: () -> Unit,
     onEditProfile: () -> Unit,
@@ -92,6 +94,12 @@ fun SettingsScreen(
             )
             InputField("API key", key, { key = it })
             BigButton("Save HQ", height = 56.dp, fontSize = 18.sp) { onSaveHq(url, key) }
+            SwitchRow(
+                "Mark downloaded after HQ sync",
+                "When HQ confirms it stored a victim, their phone switches to beacon-only to save battery.",
+                ui.autoDownloaded,
+                onAutoDownloaded,
+            )
         }
 
         if (ui.role == AppRole.CIVILIAN) {

@@ -9,7 +9,10 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class Role { CIVILIAN, RESCUER }
 
-/** User settings: role, HQ connection, the demo allow-list, auto-relay, Guard mode and mesh graph labels (SPEC §12, §15.4, §16). */
+/**
+ * User settings: role, HQ connection, auto-downloaded, the demo allow-list, auto-relay, Guard mode and mesh graph labels
+ * (SPEC §12, §15.4, §16).
+ */
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -40,6 +43,13 @@ class AppSettings(context: Context) {
     /** Rescuer mesh graph labels nodes with the decrypted name instead of the short id. */
     val graphNames: StateFlow<Boolean> = _graphNames.asStateFlow()
 
+    private val _autoDownloaded = MutableStateFlow(prefs.getBoolean(KEY_AUTO_DOWNLOADED, false))
+    /**
+     * Rescuer: send DOWNLOADED by itself for every SOS victim HQ confirmed it stored (SPEC §12). Off by default, so
+     * the demo shows the manual button.
+     */
+    val autoDownloaded: StateFlow<Boolean> = _autoDownloaded.asStateFlow()
+
     /** Wall-clock ms until which auto-relay ignores SOS beacons, after the owner stopped relaying by hand. */
     var autoRelaySnoozedUntilMs: Long
         get() = prefs.getLong(KEY_AUTO_RELAY_SNOOZE, 0)
@@ -69,6 +79,11 @@ class AppSettings(context: Context) {
     fun setGuard(on: Boolean) {
         prefs.edit { putBoolean(KEY_GUARD, on) }
         _guard.value = on
+    }
+
+    fun setAutoDownloaded(on: Boolean) {
+        prefs.edit { putBoolean(KEY_AUTO_DOWNLOADED, on) }
+        _autoDownloaded.value = on
     }
 
     fun setGraphNames(on: Boolean) {
@@ -117,6 +132,7 @@ class AppSettings(context: Context) {
         const val KEY_AUTO_RELAY_SNOOZE = "auto_relay_snooze"
         const val KEY_GUARD = "guard"
         const val KEY_GRAPH_NAMES = "graph_names"
+        const val KEY_AUTO_DOWNLOADED = "auto_downloaded"
         const val DEFAULT_HQ_URL = ""
         const val DEFAULT_API_KEY = "rubblemesh-demo"
     }

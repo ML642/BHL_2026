@@ -23,11 +23,13 @@ import app.rubblemesh.node.GuardStatus
 import app.rubblemesh.node.ModeController
 import app.rubblemesh.node.NodeActions
 import app.rubblemesh.node.Siren
+import app.rubblemesh.protocol.Command
 import app.rubblemesh.protocol.Mode
 import app.rubblemesh.protocol.NodeId
 import app.rubblemesh.sync.HqSync
 import app.rubblemesh.sync.MeshLinks
 import app.rubblemesh.ui.rescuer.VictimBoard
+import app.rubblemesh.ui.rescuer.VictimItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -91,7 +93,20 @@ class AppGraph(app: Application) {
         },
         locate = { positionCapture.freshFix()?.also { rescuerPosition.value = it } },
         scope = scope,
+        onStored = ::markStoredDownloaded,
     )
+
+    /**
+     * Auto-downloaded (SPEC §12): once HQ holds a victim's data, their phone may stop spending battery on the mesh.
+     * Only while the setting is on, and only for SOS sessions not yet downloaded.
+     */
+    private fun markStoredDownloaded(stored: List<VictimItem>) {
+        if (!settings.autoDownloaded.value) return
+        stored.filter { it.isSos && !it.downloaded }.forEach { v ->
+            runCatching { actions.issueCommand(Command.Kind.DOWNLOADED, v.nodeId, v.createdAt) }
+                .onFailure { EventLog.add("auto DOWNLOADED for ${v.nodeId.shortId} failed: ${it.message}") }
+        }
+    }
 
     /**
      * Emits when the mesh brings news (records, commands) or the duty state changes; `true` while the rescuer is on

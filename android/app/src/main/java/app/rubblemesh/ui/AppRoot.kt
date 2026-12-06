@@ -352,8 +352,12 @@ private fun SettingsRoute(graph: AppGraph, role: Role?, push: (Route) -> Unit, p
     val autoRelay by graph.settings.autoRelay.collectAsStateWithLifecycle()
     val guard by graph.settings.guard.collectAsStateWithLifecycle()
     val guardStatus by graph.guardStatus.collectAsStateWithLifecycle()
+    val autoDownloaded by graph.settings.autoDownloaded.collectAsStateWithLifecycle()
     SettingsScreen(
-        SettingsUi(role, graph.settings.hqUrl, graph.settings.hqApiKey, peers, allowList, demoTopology, autoRelay, guard, guardStatus),
+        SettingsUi(
+            role, graph.settings.hqUrl, graph.settings.hqApiKey, peers, allowList, demoTopology, autoRelay, guard, guardStatus,
+            autoDownloaded,
+        ),
         graph.self.shortId,
         onBack = pop,
         onDebug = { push(Route.Debug) },
@@ -366,6 +370,7 @@ private fun SettingsRoute(graph: AppGraph, role: Role?, push: (Route) -> Unit, p
         onDemoTopology = graph.settings::setDemoTopology,
         onAutoRelay = graph.settings::setAutoRelay,
         onGuard = { graph.actions.setGuard(context, it) },
+        onAutoDownloaded = graph.settings::setAutoDownloaded,
         onClearAllowList = graph.settings::clearAllowList,
         onReadiness = { push(Route.Readiness) },
         onEditProfile = { push(Route.EditProfile) },

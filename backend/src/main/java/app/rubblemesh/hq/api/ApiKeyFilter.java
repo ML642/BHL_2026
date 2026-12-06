@@ -32,7 +32,7 @@ public class ApiKeyFilter extends OncePerRequestFilter {
     private static final Logger LOG = LoggerFactory.getLogger(ApiKeyFilter.class);
 
     private static final Set<String> PUBLIC_PATHS =
-            Set.of("/", "/index.html", "/app.js", "/style.css", "/favicon.ico");
+            Set.of("/", "/index.html", "/app.js", "/profile.js", "/style.css", "/favicon.ico");
 
     private final byte[] expected;
 

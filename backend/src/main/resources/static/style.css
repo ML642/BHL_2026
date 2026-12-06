@@ -69,8 +69,13 @@ main { flex: 1; display: flex; min-height: 0; }
 #mesh { position: absolute; inset: 0; background: var(--bg); }
 #graph { width: 100%; height: 100%; display: block; }
 #graph .edge { stroke: #9e9e9e; }
-#graph .edge.stale { stroke-dasharray: 6 6; opacity: 0.45; }
 #graph .edge-label { fill: var(--muted); font: 12px monospace; text-anchor: middle; }
+#graph .edge-group.live .edge { stroke: #fff; }
+#graph .edge-group.live .edge-label { fill: #fff; font-weight: 700; }
+#graph .edge-group.faded { opacity: 0.25; }
+#graph .edge-group.faded .edge { stroke-dasharray: 6 6; }
+#graph .node-group.faded { opacity: 0.3; }
+#graph .node-group.live .node { stroke: #fff; stroke-width: 3; }
 #graph .node { stroke: #000; stroke-width: 2; }
 #graph .node-label { fill: #fff; font: 700 13px monospace; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 #legend {
@@ -119,6 +124,24 @@ aside { flex: 1; min-width: 340px; padding: 16px; overflow-y: auto; }
 .actions .show { background: #1e88e5; color: #fff; }
 .actions .assign { background: var(--assigned); color: #000; }
 .actions .extract { background: var(--extracted); color: #fff; }
+.actions .profile { background: #5e35b1; color: #fff; }
 .actions button:disabled { opacity: 0.3; cursor: default; }
 
 .leaflet-popup-content { color: #111; font-size: 14px; }
+
+.key-load {
+  font: 700 15px system-ui, sans-serif; padding: 8px 14px; border: 2px solid #5e35b1; border-radius: 6px;
+  background: #333; color: var(--text); cursor: pointer;
+}
+.key-load.loaded { background: #5e35b1; }
+
+#profile-dialog {
+  background: var(--panel); color: var(--text); border: 2px solid #5e35b1; border-radius: 10px;
+  padding: 20px 24px; min-width: 360px; max-width: 520px;
+}
+#profile-dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
+#profile-dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 12px; font-size: 17px; }
+#profile-dialog dt { color: var(--muted); }
+#profile-dialog dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+#profile-dialog .profile-note { color: var(--muted); font-size: 13px; }
+#profile-close { min-height: 44px; width: 100%; font: 700 16px system-ui, sans-serif; border: 0; border-radius: 6px; cursor: pointer; }

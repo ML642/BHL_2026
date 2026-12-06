@@ -78,7 +78,8 @@ class VictimApiTest {
 
     @Test
     void newVictimStartsDetectedWithKnownTagsOnly() throws Exception {
-        sync("000000000001", 100, 3, 50, -70).andExpect(status().isOk()).andExpect(jsonPath("$.accepted").value(1));
+        sync("000000000001", 100, 3, 50, -70).andExpect(status().isOk()).andExpect(jsonPath("$.accepted").value(1))
+                .andExpect(jsonPath("$.stored[0]").value("000000000001"));
         victims()
                 .andExpect(jsonPath("$[?(@.nodeId=='000000000001')].status").value("DETECTED"))
                 .andExpect(jsonPath("$[?(@.nodeId=='000000000001')].tags.length()").value(2));
@@ -156,7 +157,8 @@ class VictimApiTest {
 
     @Test
     void malformedNodeIdIsNotAccepted() throws Exception {
-        sync("NOT-A-NODE", 1, 1, 1, -70).andExpect(jsonPath("$.accepted").value(0));
+        sync("NOT-A-NODE", 1, 1, 1, -70).andExpect(jsonPath("$.accepted").value(0))
+                .andExpect(jsonPath("$.stored").isEmpty());
     }
 
     @Test

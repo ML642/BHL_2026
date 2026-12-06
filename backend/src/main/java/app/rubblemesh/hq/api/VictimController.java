@@ -2,6 +2,7 @@ package app.rubblemesh.hq.api;
 
 import app.rubblemesh.hq.links.LinkService;
 import app.rubblemesh.hq.links.MeshLink;
+import app.rubblemesh.hq.profiles.ProfileService;
 import app.rubblemesh.hq.rescuers.RescuerPosition;
 import app.rubblemesh.hq.rescuers.RescuerService;
 import app.rubblemesh.hq.stream.SseHub;
@@ -37,12 +38,15 @@ public class VictimController {
     private final VictimService victims;
     private final LinkService links;
     private final RescuerService rescuers;
+    private final ProfileService profiles;
     private final SseHub hub;
 
-    public VictimController(VictimService victims, LinkService links, RescuerService rescuers, SseHub hub) {
+    public VictimController(VictimService victims, LinkService links, RescuerService rescuers, ProfileService profiles,
+            SseHub hub) {
         this.victims = victims;
         this.links = links;
         this.rescuers = rescuers;
+        this.profiles = profiles;
         this.hub = hub;
     }
 
@@ -53,9 +57,11 @@ public class VictimController {
         if (reports.size() > MAX_VICTIMS || meshLinks.size() > MAX_LINKS) {
             return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(Map.of("error", "too many victims or links"));
         }
-        int accepted = victims.sync(reports);
+        List<String> stored = victims.sync(reports);
+        profiles.sync(reports);
         int rescuer = rescuers.report(request.rescuerId(), request.sentAt(), request.rescuer()) ? 1 : 0;
-        return ResponseEntity.ok(Map.of("accepted", accepted, "acceptedLinks", links.sync(meshLinks), "acceptedRescuer", rescuer));
+        return ResponseEntity.ok(Map.of("accepted", stored.size(), "stored", stored,
+                "acceptedLinks", links.sync(meshLinks), "acceptedRescuer", rescuer));
     }
 
     /** Rescuer phones' last GPS fix for the dashboard map (SPEC §13.6). */
@@ -73,6 +79,13 @@ public class VictimController {
     @GetMapping("/victims")
     public List<VictimView> list() {
         return victims.list();
+    }
+
+    /** Profile ciphertext, opened only in a browser that loaded the rescuer key (SPEC §13.7). */
+    @GetMapping("/victims/{nodeId}/profile")
+    public ResponseEntity<?> profile(@PathVariable String nodeId) {
+        return profiles.get(nodeId).<ResponseEntity<?>>map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "no profile")));
     }
 
     @PatchMapping("/victims/{nodeId}")

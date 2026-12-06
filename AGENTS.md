@@ -92,13 +92,15 @@ On Windows PowerShell use `.\gradlew.bat` instead of `./gradlew`.
 - BLE scans: one continuous filtered scan; never start/stop scans on a timer (Android throttles more than 5 starts per 30 s).
 - Nearby: the smaller `nodeId` initiates a connection; the larger one only after 20 s without an incoming call
   (fallback, SPEC §9.2); at most 3 connections; frames ≤ 30 KB.
-- HQ never receives the profile, only derived fields (score, tags, position, status).
+- HQ never receives a plaintext profile: derived fields (score, tags, position, status) plus the record's HPKE
+  ciphertext, which only the dashboard opens in the browser with the rescuer key (SPEC §13.7).
 
 ## Rules for agents
 
 1. **Stay inside MVP scope** (below). Ask before adding dependencies or new modules.
 2. Never log, print or persist **plaintext profiles** outside the owner's Keystore-encrypted copy and the
-   rescuer app's in-memory decryption. The backend never stores profiles.
+   rescuer app's in-memory decryption (and the HQ browser tab's, SPEC §14). The backend stores only the profile
+   ciphertext and never holds a key to open it.
 3. Do not hard-code private keys in source. Demo keys come from `./gradlew generateKeys`;
    `keys/private/` is git-ignored.
 4. Every encoder/decoder in `/protocol` needs a round-trip unit test and a golden vector in

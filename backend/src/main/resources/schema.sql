@@ -35,3 +35,11 @@ CREATE TABLE IF NOT EXISTS rescuer (
     accuracy_m  INT,
     updated_at  BIGINT           NOT NULL
 );
+
+-- Profile ciphertext as the record carries it (SPEC §13.1, §13.7): HPKE, opened only in a browser holding the rescuer
+-- key. HQ never sees the plaintext. Newest record version wins.
+CREATE TABLE IF NOT EXISTS victim_profile (
+    node_id        VARCHAR(12)   PRIMARY KEY,
+    record_version BIGINT        NOT NULL,
+    ciphertext     VARCHAR(1400) NOT NULL
+);

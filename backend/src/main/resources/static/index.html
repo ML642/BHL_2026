@@ -11,6 +11,8 @@
   <header>
     <h1>RubbleMesh HQ</h1>
     <div id="counts"></div>
+    <button id="key-load" class="key-load" title="Open keys/private/rescuer_bundle.json to read victim profiles. The key stays in this tab's memory and is never uploaded.">Load rescuer key</button>
+    <input id="key-file" type="file" accept=".json,application/json" hidden>
     <div id="live" class="live off">offline</div>
   </header>
 
@@ -38,7 +40,7 @@
           <span><i class="dot victim"></i>victim (status colour)</span>
           <span><i class="dot relay"></i>relay</span>
           <span><i class="dot rescuer"></i>rescuer</span>
-          <span>line = phones hear each other · label = best RSSI · dashed = older than 10 min</span>
+          <span>line = phones hear each other · label = best RSSI · bright = live mesh · faded = not heard for 10 min, idle or beacon-only</span>
         </div>
         <p id="mesh-empty">No mesh links yet. A rescuer phone sends them with <b>Sync</b>.</p>
       </div>
@@ -51,6 +53,14 @@
   </main>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <dialog id="profile-dialog">
+    <h2 id="profile-title"></h2>
+    <dl id="profile-body"></dl>
+    <p class="profile-note">Decrypted in this browser with the rescuer key. HQ stores only the encrypted copy.</p>
+    <button id="profile-close" type="button">Close</button>
+  </dialog>
+
+  <script src="profile.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -7,7 +7,9 @@ const POLL_MS = 5000;
 const STATUS_COLOR = { DETECTED: '#e53935', TEAM_ASSIGNED: '#f9a825', EXTRACTED: '#43a047' };
 const STATUS_LABEL = { DETECTED: 'Detected', TEAM_ASSIGNED: 'Team assigned', EXTRACTED: 'Extracted' };
 
-const STALE_LINK_S = 600;
+const STALE_LINK_S = 600; // a node not heard of for 10 min drops out of the live mesh
+const RESCUER_LINK_S = 180; // a rescuer phone reports what it heard in the last 2 min, plus sync slack
+const MESH_MODES = new Set(['SOS', 'RELAY', 'RESCUER']); // IDLE and BEACON_ONLY phones no longer gossip
 const RESCUER_COLOR = '#1e88e5';
 const STALE_RESCUER_S = 1800; // a fix older than 30 min is drawn faded: the team has probably moved on
 const SHOW_RESCUERS_STORAGE = 'rm.showRescuers';
@@ -230,16 +232,85 @@ function card(v) {
   const extract = el('button', 'extract', 'Extracted');
   extract.disabled = v.status === 'EXTRACTED';
   extract.onclick = () => setStatus(v.nodeId, 'EXTRACTED');
+  const profile = el('button', 'profile', 'Profile');
+  profile.title = 'Decrypt the profile in this browser with the rescuer key';
+  profile.onclick = () => showProfile(v.nodeId);
   const show = el('button', 'show', 'Show on map');
   show.disabled = !map || v.lat === null || v.lon === null;
   show.title = show.disabled ? 'No position: the victim phone or the rescuer phone had no location fix' : '';
   show.onclick = () => focusOnMap(v.nodeId);
-  actions.append(show, assign, extract);
+  actions.append(show, profile, assign, extract);
 
   li.append(top, tags, el('div', 'meta', describe(v)), actions);
   li.onclick = (e) => { if (e.target.tagName !== 'BUTTON') focusOnMap(v.nodeId); };
   return li;
 }
+
+// ---------------------------------------------------------------- victim profile (SPEC §14)
+// HQ serves only the HPKE ciphertext; profile.js opens it here with the rescuer key held in this tab's memory.
+
+function chooseKeyFile() {
+  if (RmProfile.hasKey()) { RmProfile.forget(); showKeyState(); return; }
+  document.getElementById('key-file').click();
+}
+
+async function loadKeyFile(file) {
+  try {
+    await RmProfile.loadBundle(await file.text());
+  } catch (e) {
+    alert(`Not a usable rescuer key bundle: ${e.message}`);
+  }
+  showKeyState();
+}
+
+function showKeyState() {
+  const button = document.getElementById('key-load');
+  button.classList.toggle('loaded', RmProfile.hasKey());
+  button.textContent = RmProfile.hasKey() ? 'Rescuer key loaded · forget' : 'Load rescuer key';
+}
+
+async function showProfile(nodeId) {
+  if (!RmProfile.hasKey()) { document.getElementById('key-file').click(); return; }
+  let rows;
+  try {
+    const res = await fetch(`/api/victims/${nodeId}/profile`, { headers: { 'X-Api-Key': apiKey() } });
+    if (res.status === 404) rows = [['', 'No profile uploaded yet (empty profile, or an older rescuer app).']];
+    else if (!res.ok) throw new Error(`http ${res.status}`);
+    else rows = profileRows(await RmProfile.decrypt(nodeId, (await res.json()).ciphertext));
+  } catch (e) {
+    rows = [['', e.name === 'OperationError' ? 'This key cannot open the profile (another key bundle?).' : `Error: ${e.message}`]];
+  }
+  openProfileDialog(nodeId, rows);
+}
+
+function profileRows(p) {
+  const rows = [['Name', p.displayName || '—']];
+  if (p.birthYear) rows.push(['Born', `${p.birthYear} (age ~${new Date().getFullYear() - p.birthYear})`]);
+  rows.push(['Household', `${p.adults} adult(s), ${p.children} child(ren)`]);
+  if (p.medical.length) rows.push(['Medical', p.medical.join(', ')]);
+  if (p.medicalNotes) rows.push(['Notes', p.medicalNotes]);
+  if (p.homeFloor !== null) rows.push(['Home floor', `${p.homeFloor}`]);
+  if (p.home) rows.push(['Home', `${p.home.lat.toFixed(5)}, ${p.home.lon.toFixed(5)}`]);
+  if (p.emergencyContact) rows.push(['Contact', p.emergencyContact]);
+  return rows;
+}
+
+/** Text nodes only: profile fields are free text typed by the owner. */
+function openProfileDialog(nodeId, rows) {
+  document.getElementById('profile-title').textContent = `${shortId(nodeId)} · profile`;
+  document.getElementById('profile-body').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', '', k), el('dd', '', v)]));
+  document.getElementById('profile-dialog').showModal();
+}
+
+document.getElementById('key-load').onclick = chooseKeyFile;
+document.getElementById('key-file').onchange = (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (file) loadKeyFile(file);
+};
+document.getElementById('profile-close').onclick = () => document.getElementById('profile-dialog').close();
+// Plaintext lives in the DOM only while the dialog is open.
+document.getElementById('profile-dialog').onclose = () => document.getElementById('profile-body').replaceChildren();
 
 // ---------------------------------------------------------------- map
 
@@ -362,16 +433,56 @@ function svg(tag, attrs, text) {
   return e;
 }
 
-/** Merges both directions of a pair into one undirected edge: best RSSI, newest observation. */
-function edges() {
+/** Newest record version (s) each node reported its neighbours in, and that record's mode. */
+function latestReports() {
+  const latest = new Map();
+  links.forEach((l) => {
+    const r = latest.get(l.from);
+    if (!r || l.observedAt > r.at) latest.set(l.from, { at: l.observedAt, mode: l.fromMode });
+  });
+  return latest;
+}
+
+/**
+ * HQ never deletes links, and a record link's observedAt is the record version, which changes only when the
+ * neighbours do. So a record link is current while it is in its node's newest record; a rescuer's own sighting is
+ * current for a few minutes.
+ */
+function isCurrent(l, latest, now) {
+  if (l.fromMode === 'RESCUER') return now - l.observedAt <= RESCUER_LINK_S;
+  return l.observedAt >= latest.get(l.from).at;
+}
+
+/** Merges both directions of a pair into one undirected edge: best RSSI, newest observation, current if either is. */
+function edges(latest, now) {
   const pairs = new Map();
   links.forEach((l) => {
     const key = l.from < l.to ? `${l.from}|${l.to}` : `${l.to}|${l.from}`;
+    const current = isCurrent(l, latest, now);
     const e = pairs.get(key);
-    if (!e) pairs.set(key, { a: l.from, b: l.to, rssi: l.rssi, observedAt: l.observedAt });
-    else { e.rssi = Math.max(e.rssi, l.rssi); e.observedAt = Math.max(e.observedAt, l.observedAt); }
+    if (!e) pairs.set(key, { a: l.from, b: l.to, rssi: l.rssi, observedAt: l.observedAt, current });
+    else {
+      e.rssi = Math.max(e.rssi, l.rssi);
+      e.observedAt = Math.max(e.observedAt, l.observedAt);
+      e.current = e.current || current;
+    }
   });
   return [...pairs.values()];
+}
+
+/** Last time HQ had news of a node: a current link touching it, a beacon sighting, or a rescuer GPS fix. */
+function lastHeard(id, edgeList) {
+  let at = Math.max(victims.get(id)?.observedAt ?? 0, rescuers.get(id)?.updatedAt ?? 0);
+  edgeList.forEach((e) => { if (e.current && (e.a === id || e.b === id)) at = Math.max(at, e.observedAt); });
+  return at;
+}
+
+/** Live mesh members: heard of in the last 10 min and still in a gossiping mode. */
+function liveNodes(ids, edgeList, latest, now) {
+  return new Set(ids.filter((id) => {
+    const mode = victims.get(id)?.mode ?? latest.get(id)?.mode ?? 'RELAY';
+    return MESH_MODES.has(mode) && now - lastHeard(id, edgeList) <= STALE_LINK_S;
+  }));
 }
 
 /** Node kind: a victim known to HQ, a rescuer (reported RESCUER links), or a relay. */
@@ -429,34 +540,47 @@ function nodeColor(kind, id) {
   return kind === 'rescuer' ? '#1e88e5' : '#757575';
 }
 
+function edgeGroup(e, live) {
+  const p = layout.get(e.a); const q = layout.get(e.b);
+  const width = Math.max(1.5, Math.min(7, (e.rssi + 100) / 7));
+  const g = svg('g', { class: live ? 'edge-group live' : 'edge-group faded' });
+  g.append(
+    svg('line', { class: 'edge', x1: p.x, y1: p.y, x2: q.x, y2: q.y, 'stroke-width': width }),
+    svg('text', { class: 'edge-label', x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 - 6 }, `${e.rssi}`));
+  return g;
+}
+
+function nodeGroup(id, kind, live) {
+  const p = layout.get(id);
+  const shape = kind === 'rescuer'
+    ? svg('rect', { class: 'node', x: p.x - 20, y: p.y - 20, width: 40, height: 40, rx: 6, fill: nodeColor(kind, id) })
+    : svg('circle', { class: 'node', cx: p.x, cy: p.y, r: kind === 'victim' ? 24 : 20, fill: nodeColor(kind, id) });
+  const label = kind === 'victim' ? `${kind} · score ${livePriority(victims.get(id))}` : kind;
+  shape.append(svg('title', {}, `${shortId(id)} · ${label}${live ? '' : ' · not in the live mesh'}`));
+  const g = svg('g', { class: live ? 'node-group live' : 'node-group faded' });
+  g.append(shape, svg('text', { class: 'node-label', x: p.x, y: p.y }, shortId(id)));
+  return g;
+}
+
 function renderGraph() {
   if (view !== 'mesh') return;
   const root = document.getElementById('graph');
-  const edgeList = edges();
+  const now = Date.now() / 1000;
+  const latest = latestReports();
+  const edgeList = edges(latest, now);
   const kinds = graphNodes(edgeList);
   const ids = [...kinds.keys()].sort();
   document.getElementById('mesh-empty').hidden = ids.length > 0;
   relax(ids, edgeList);
 
-  const now = Date.now() / 1000;
-  const children = [];
-  edgeList.forEach((e) => {
-    const p = layout.get(e.a); const q = layout.get(e.b);
-    const stale = now - e.observedAt > STALE_LINK_S;
-    const width = Math.max(1.5, Math.min(7, (e.rssi + 100) / 7));
-    children.push(svg('line', { class: `edge${stale ? ' stale' : ''}`, x1: p.x, y1: p.y, x2: q.x, y2: q.y, 'stroke-width': width }));
-    children.push(svg('text', { class: 'edge-label', x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 - 6 }, `${e.rssi}`));
-  });
-  ids.forEach((id) => {
-    const p = layout.get(id); const kind = kinds.get(id);
-    const shape = kind === 'rescuer'
-      ? svg('rect', { class: 'node', x: p.x - 20, y: p.y - 20, width: 40, height: 40, rx: 6, fill: nodeColor(kind, id) })
-      : svg('circle', { class: 'node', cx: p.x, cy: p.y, r: kind === 'victim' ? 24 : 20, fill: nodeColor(kind, id) });
-    const label = kind === 'victim' ? `${kind} · score ${livePriority(victims.get(id))}` : kind;
-    shape.append(svg('title', {}, `${shortId(id)} · ${label}`));
-    children.push(shape, svg('text', { class: 'node-label', x: p.x, y: p.y }, shortId(id)));
-  });
-  root.replaceChildren(...children);
+  const live = liveNodes(ids, edgeList, latest, now);
+  const isLiveEdge = (e) => e.current && live.has(e.a) && live.has(e.b);
+  // Faded parts first, so the live mesh is drawn on top of them.
+  const edgeOrder = [...edgeList].sort((x, y) => isLiveEdge(x) - isLiveEdge(y));
+  const nodeOrder = [...ids].sort((x, y) => live.has(x) - live.has(y));
+  root.replaceChildren(
+    ...edgeOrder.map((e) => edgeGroup(e, isLiveEdge(e))),
+    ...nodeOrder.map((id) => nodeGroup(id, kinds.get(id), live.has(id))));
 
   if (ids.length) {
     const xs = ids.map((id) => layout.get(id).x); const ys = ids.map((id) => layout.get(id).y);

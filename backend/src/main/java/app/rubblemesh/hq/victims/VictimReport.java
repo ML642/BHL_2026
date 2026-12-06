@@ -6,7 +6,8 @@ import java.util.List;
 
 /**
  * One victim as a rescuer phone reports it in {@code POST /api/sync} (SPEC §13.1).
- * Derived fields only: the profile itself never reaches HQ.
+ * Derived fields, plus {@code profileCt}: the record's HPKE profile ciphertext (base64, may be null), which HQ stores
+ * but cannot open (SPEC §13.1).
  */
 public record VictimReport(
         String nodeId,
@@ -22,7 +23,8 @@ public record VictimReport(
         List<String> tags,
         int basePriority,
         long observedAt,
-        Integer lastRssi) {
+        Integer lastRssi,
+        String profileCt) {
 
     /**
      * {@code links} is the RSSI neighbour graph and {@code rescuer} the rescuer phone's own fix (SPEC §13.1);

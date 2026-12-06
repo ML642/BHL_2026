@@ -54,5 +54,6 @@ class ApiKeyFilterTest {
     void dashboardFilesStayPublic() throws Exception {
         assertEquals(200, get("/index.html", null));
         assertEquals(200, get("/app.js", null));
+        assertEquals(200, get("/profile.js", null));
     }
 }

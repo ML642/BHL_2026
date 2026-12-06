@@ -27,16 +27,19 @@ public class VictimService {
         this.clock = clock;
     }
 
-    /** @return the number of reports accepted (well-formed), whether or not they changed anything. */
-    public int sync(List<VictimReport> reports) {
-        int accepted = 0;
+    /**
+     * @return node ids of the reports accepted (well-formed), whether or not they changed anything: HQ holds the
+     *     data of each, so a rescuer phone may mark them downloaded (SPEC §13.1).
+     */
+    public List<String> sync(List<VictimReport> reports) {
+        java.util.List<String> accepted = new java.util.ArrayList<>();
         java.util.List<VictimView> published = new java.util.ArrayList<>();
         synchronized (this) {
             for (VictimReport raw : reports) {
                 long now = now();
                 VictimReport report = sanitize(raw, now);
                 if (report == null) continue;
-                accepted++;
+                accepted.add(report.nodeId());
                 Optional<Victim> existing = repository.find(report.nodeId());
                 // createdAt = 0: the node left SOS (cancelled or rescued). It updates a known victim, never adds one.
                 if (existing.isEmpty() && report.createdAt() == 0) continue;
@@ -106,7 +109,7 @@ public class VictimService {
         return new VictimReport(r.nodeId(), r.recordVersion(), r.createdAt(), located ? r.lat() : null,
                 located ? r.lon() : null, located ? r.accuracyM() : null, r.floor(), r.dhDm(),
                 Math.max(0, Math.min(100, r.battery())), mode, tags,
-                Math.max(0, Math.min(Priority.MAX_BASE, r.basePriority())), r.observedAt(), r.lastRssi());
+                Math.max(0, Math.min(Priority.MAX_BASE, r.basePriority())), r.observedAt(), r.lastRssi(), null);
     }
 
     private static boolean isLatitude(Double lat) {

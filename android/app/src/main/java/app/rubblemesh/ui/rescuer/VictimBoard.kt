@@ -13,6 +13,7 @@ import app.rubblemesh.protocol.Position
 import app.rubblemesh.protocol.Priority
 import app.rubblemesh.protocol.ProfileV1
 import app.rubblemesh.protocol.Tag
+import java.util.Base64
 import java.util.Calendar
 
 /** One row of the rescuer's list (SPEC §12). [profile] is decrypted on demand and lives in memory only. */
@@ -50,6 +51,11 @@ data class VictimItem(
      * old that news is.
      */
     val minutesSinceUpdate: Int,
+    /**
+     * The record's HPKE profile ciphertext as received, base64 (a String keeps data-class equality by value). HQ stores
+     * it but only a rescuer key can open it (SPEC §13.1).
+     */
+    val profileCt: String? = null,
 )
 
 /** Builds the prioritized victim list from gossip records, commands and live BLE sightings. */
@@ -115,6 +121,7 @@ class VictimBoard(private val store: NodeStore, private val keys: RescuerKeys) {
             autoRelay = !record.isSos && (sighting?.beacon ?: beacon).isAutoRelay,
             observedAt = (sighting?.wallMs ?: stored.receivedAt) / 1000,
             minutesSinceUpdate = minutesSinceUpdate(record, heard?.takeIf { !retired }, now),
+            profileCt = if (record.hasProfile) Base64.getEncoder().encodeToString(record.ciphertext) else null,
         )
     }
 

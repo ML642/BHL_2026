@@ -26,7 +26,7 @@ Conventions used everywhere below:
 | D5 | Rescuer commands travel through the gossip, not only over a direct link | In the demo, A is out of the rescuer's range |
 | D6 | Commands are bound to the target's SOS session (`targetCreatedAt`), not to a 5-minute clock window | Victim clocks may be wrong; multi-hop adds delay |
 | D7 | `BEACON_ONLY` only when **all** SOS records the node holds were downloaded | Otherwise a node cuts off victims deeper in the rubble |
-| D8 | HQ receives derived fields only (score, tags, position, status), never the profile | Health data must not be stored in plaintext on the server |
+| D8 | HQ receives derived fields (score, tags, position, status) and the profile only as the record's HPKE ciphertext, which it cannot open; the dashboard decrypts it in the browser with the rescuer key (§13.7) | Health data must not be stored in plaintext on the server, but HQ staff need the profile too |
 | D9 | Relays are started manually ("I'm safe, help relay") for MVP | IDLE phones do not listen; auto-wake is a stretch goal |
 | D10 | Demo mode with an allow-list of peers | In one room every phone reaches every other; multi-hop would be invisible |
 | D11 | Key generation is a Gradle task on Tink Java, not Python | Python Tink has no Windows wheels as far as we know; one library = one keyset format |
@@ -501,6 +501,10 @@ Tags derived from the profile (sent to HQ instead of the profile):
 - **Card:** short id, score, tag icons, floor, `dh`, distance and bearing from the rescuer, battery,
   minutes since trigger, "via <short id>". Tap the card for name, notes and emergency contact.
 - **Card actions:** `Mark downloaded` (issues `DOWNLOADED`), `Find` (§10), `Ring`.
+- **Auto-downloaded** (Settings → HQ, off by default so the demo shows the button): after a successful sync, the
+  phone issues `DOWNLOADED` for every uploaded SOS victim that HQ lists in `stored` (§13.1) and that has none yet.
+  HQ holding the data is as safe as the rescuer holding it, so the victim's phone may stop spending battery.
+  Commands are signed with the rescuer key, which HQ never has: only the phone can issue them.
 - **Helpers:** records with `createdAt = 0` appear in a separate grey "relays" section.
 - Battery, mode, minutes and signal come from the live beacon only when it was heard in the last 60 s;
   otherwise from the record.
@@ -522,7 +526,7 @@ Tags derived from the profile (sent to HQ instead of the profile):
 Spring Boot 3, Java 21, H2 file DB at `backend/data/hq` (git-ignored). Every endpoint requires the header
 `X-Api-Key` (or the query parameter `key`, because the browser's `EventSource` cannot send headers). The value comes from env `RM_API_KEY` (demo default in `application.yml` for local runs only; HQ logs a warning when it runs
 with it, and refuses to start with an empty key). The filter is fail-closed: only the dashboard's own files
-(`/`, `/index.html`, `/app.js`, `/style.css`, `/favicon.ico`, matched exactly) are public, so path parameters
+(`/`, `/index.html`, `/app.js`, `/profile.js`, `/style.css`, `/favicon.ico`, matched exactly) are public, so path parameters
 (`/api;x/…`) or dot segments cannot skip it.
 
 ### 13.1 `POST /api/sync`
@@ -541,12 +545,14 @@ with it, and refuses to start with an empty key). The filter is fail-closed: onl
     "tags": ["CHILD", "CRITICAL_MEDICATION"],
     "basePriority": 6,
     "observedAt": 1764939590,
-    "lastRssi": -78
+    "lastRssi": -78,
+    "profileCt": "bkZBZDew0Nvq…"
   }]
 }
 ```
 
-`lat/lon/accuracyM/floor/lastRssi` may be `null`.
+`lat/lon/accuracyM/floor/lastRssi` may be `null`. `profileCt` is the record's profile ciphertext (§6.2), base64,
+exactly as gossiped; `null` when the record has no profile.
 
 Optional `links` (RSSI neighbour graph, §14), next to `victims`:
 
@@ -573,7 +579,8 @@ goes out without `rescuer`.
 `fromMode` = the record's mode), plus what the rescuer phone itself heard in the last 2 min (`from` = rescuerId,
 `fromMode = RESCUER`). Node ids and RSSI only.
 
-Response: `{ "accepted": <victims>, "acceptedLinks": <links>, "acceptedRescuer": 0|1 }`.
+Response: `{ "accepted": <victims>, "stored": [<nodeId>…], "acceptedLinks": <links>, "acceptedRescuer": 0|1 }`.
+`stored` lists the node ids of the accepted (well-formed) victims, changed or not: HQ holds their data (§12 auto-downloaded).
 
 Upsert by `nodeId`:
 
@@ -595,6 +602,8 @@ Upsert by `nodeId`:
 - The position is decoded on the rescuer phone against its own fix, so the first upload of a record may have none.
   A newer `observedAt` for the **same** `recordVersion` fills in `lat`/`lon`/`accuracyM` while the stored ones are
   `null` (important for `BEACON_ONLY` victims, whose record may not change for a long time).
+- Profile ciphertext: upsert by `nodeId`, replaced only when `recordVersion` is newer. Malformed ids, bad base64 and
+  ciphertexts shorter than 48 or longer than 1024 bytes are dropped. HQ has no private key and never decrypts it.
 - At most 1000 victims and 4500 links per upload; a bigger one gets `413`.
 
 Uploads may arrive out of order and repeat. Both must be harmless.
@@ -626,6 +635,11 @@ Array of every stored directed link `{ from, to, rssi, observedAt, fromMode }`. 
 
 Array of `{ rescuerId, lat, lon, accuracyM, updatedAt }`, one per rescuer phone that ever sent a fix.
 
+### 13.7 `GET /api/victims/{nodeId}/profile`
+
+`{ nodeId, recordVersion, ciphertext }` (ciphertext base64, as uploaded in `profileCt`), or `404` when HQ has none.
+Not pushed over SSE: the dashboard fetches it only when the operator opens a profile.
+
 ---
 
 ## 14. HQ dashboard
@@ -636,10 +650,18 @@ Array of `{ rescuerId, lat, lon, accuracyM, updatedAt }`, one per rescuer phone 
 - **Rescuers on the map:** blue dots with a white rim and the short id, plus a faint GPS-accuracy circle
   (§13.6). Fixes older than 30 min are faded. A "Rescuers" button shows or hides them; the choice is kept in
   `localStorage`.
-- **Side list:** sorted by priority, with status buttons (`Assign team`, `Extracted`).
+- **Side list:** sorted by priority, with status buttons (`Assign team`, `Extracted`) and `Profile`.
+- **Profiles:** "Load rescuer key" reads `keys/private/rescuer_bundle.json` into the tab's memory (never uploaded,
+  never in `localStorage`; reloading the page forgets it). `Profile` fetches the ciphertext (§13.7) and opens it in
+  `profile.js` with WebCrypto: HPKE base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM, `info` =
+  `"RM1" ‖ nodeId`, Tink RAW output (`enc[32] ‖ ct`). The plaintext is shown in a dialog and removed from the page
+  when it closes. Needs a browser with WebCrypto X25519 (Firefox 130+, Chrome 133+, Safari 17+).
 - **Mesh graph** (tab next to the map): who hears whom over BLE. Nodes: victims (status colour), relays (grey),
   rescuers (blue squares). Both directions of a pair merge into one edge labelled with the best RSSI; a stronger
-  signal pulls the nodes closer in a force layout; edges older than 10 min are dashed. Plain SVG, no library.
+  signal pulls the nodes closer in a force layout. The live mesh is drawn bright, the rest faded: a node is live while it
+  is in mode `SOS`/`RELAY`/`RESCUER` and HQ had news of it in the last 10 min (a current link, a beacon sighting, a
+  rescuer fix); a record link is current while it is in its node's newest record, a rescuer's own sighting for 3 min.
+  An edge is live when it is current and both its nodes are live. Plain SVG, no library.
   It needs no GPS, so it works indoors where the map has no points.
 - **Live updates:** over SSE, with a fallback to polling `GET /api/victims`, `GET /api/links` and `GET /api/rescuers` every 5 s if SSE
   drops.
