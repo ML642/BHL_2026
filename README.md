@@ -12,7 +12,6 @@ Poszukiwanie osób pod gruzami: SOS przekazywane przez pobliskie telefony, chron
 
 [Problem](#problem) · [Rozwiązanie](#rozwiązanie) · [Interfejs](#interfejs) · [Architektura](#architektura) · [Technologie](#technologie) · [Uruchomienie](#uruchomienie)
 
-![Ilustracja projektu: zniszczony budynek](docs/readme/cover.png)
 
 *Prototyp hackathonowy. Ilustracja przygotowana do prezentacji projektu.*
 
