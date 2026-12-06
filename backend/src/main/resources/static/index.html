@@ -47,8 +47,14 @@
     </section>
     <aside>
       <h2>Victims by priority</h2>
+      <div id="status-filter" role="group" aria-label="Show victims with status">
+        <button class="chip" data-status="DETECTED" aria-pressed="true"></button>
+        <button class="chip" data-status="TEAM_ASSIGNED" aria-pressed="true"></button>
+        <button class="chip" data-status="EXTRACTED" aria-pressed="true"></button>
+      </div>
       <ol id="list"></ol>
       <p id="empty">No victims reported yet. A rescuer phone sends them with <b>Sync</b>.</p>
+      <p id="filtered-out" hidden>All victims are hidden by the status filter above.</p>
     </aside>
   </main>
 

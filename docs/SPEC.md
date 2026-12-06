@@ -650,7 +650,8 @@ Not pushed over SSE: the dashboard fetches it only when the operator opens a pro
 - **Rescuers on the map:** blue dots with a white rim and the short id, plus a faint GPS-accuracy circle
   (§13.6). Fixes older than 30 min are faded. A "Rescuers" button shows or hides them; the choice is kept in
   `localStorage`.
-- **Side list:** sorted by priority, with status buttons (`Assign team`, `Extracted`) and `Profile`.
+- **Side list:** sorted by priority, with status buttons (`Assign team`, `Extracted`) and `Profile`. Status chips
+  above it (with counts) choose which statuses the list shows, kept in `localStorage`; the map and graph show everyone.
 - **Profiles:** "Load rescuer key" reads `keys/private/rescuer_bundle.json` into the tab's memory (never uploaded,
   never in `localStorage`; reloading the page forgets it). `Profile` fetches the ciphertext (§13.7) and opens it in
   `profile.js` with WebCrypto: HPKE base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM, `info` =

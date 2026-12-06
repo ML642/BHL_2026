@@ -91,6 +91,15 @@ main { flex: 1; display: flex; min-height: 0; }
 
 aside { flex: 1; min-width: 340px; padding: 16px; overflow-y: auto; }
 
+#status-filter { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+#status-filter .chip {
+  flex: 1; min-height: 44px; padding: 6px 12px; border-radius: 22px; cursor: pointer;
+  font: 700 15px system-ui, sans-serif; color: var(--text); background: #2a2a2a;
+  border: 2px solid var(--chip); opacity: 0.45;
+}
+#status-filter .chip[aria-pressed="true"] { background: var(--chip); color: #000; opacity: 1; }
+#filtered-out { color: var(--muted); }
+
 #list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 
 .victim {

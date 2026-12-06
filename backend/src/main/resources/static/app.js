@@ -12,6 +12,7 @@ const RESCUER_LINK_S = 180; // a rescuer phone reports what it heard in the last
 const RESCUER_COLOR = '#1e88e5';
 const STALE_RESCUER_S = 1800; // a fix older than 30 min is drawn faded: the team has probably moved on
 const SHOW_RESCUERS_STORAGE = 'rm.showRescuers';
+const STATUS_FILTER_STORAGE = 'rm.statusFilter';
 
 const victims = new Map(); // nodeId -> victim
 const links = new Map(); // "from>to" -> link (directed, as reported)
@@ -22,6 +23,7 @@ const rescuers = new Map(); // rescuerId -> {rescuerId, lat, lon, accuracyM, upd
 const rescuerMarkers = new Map(); // rescuerId -> {dot, area}: blue dot plus GPS accuracy circle
 let rescuerLayer = null; // Leaflet layer group, on the map only while the toggle is on
 let showRescuers = localStorage.getItem(SHOW_RESCUERS_STORAGE) !== 'off';
+let shownStatuses = readStatusFilter(); // side list only: the map and the mesh graph always show everyone
 let map = null;
 let pollTimer = null;
 let stream = null;
@@ -202,17 +204,50 @@ function el(tag, cls, text) {
 }
 
 function render() {
-  const list = document.getElementById('list');
-  list.replaceChildren(...sorted().map(card));
+  const shown = sorted().filter((v) => shownStatuses.has(v.status));
+  document.getElementById('list').replaceChildren(...shown.map(card));
   document.getElementById('empty').hidden = victims.size > 0;
+  document.getElementById('filtered-out').hidden = victims.size === 0 || shown.length > 0;
   const counts = { DETECTED: 0, TEAM_ASSIGNED: 0, EXTRACTED: 0 };
   victims.forEach((v) => counts[v.status]++);
   document.getElementById('counts').textContent =
     `${counts.DETECTED} detected · ${counts.TEAM_ASSIGNED} team assigned · ${counts.EXTRACTED} extracted`;
+  renderStatusFilter(counts);
   renderMap();
   renderRescuers();
   renderGraph();
 }
+
+// ---------------------------------------------------------------- status filter (side list)
+
+/** Statuses shown in the side list, kept in localStorage; all of them by default. */
+function readStatusFilter() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STATUS_FILTER_STORAGE));
+    if (Array.isArray(saved)) return new Set(saved.filter((s) => s in STATUS_LABEL));
+  } catch { /* unreadable: fall back to everything */ }
+  return new Set(Object.keys(STATUS_LABEL));
+}
+
+function toggleStatus(status) {
+  if (shownStatuses.has(status)) shownStatuses.delete(status); else shownStatuses.add(status);
+  localStorage.setItem(STATUS_FILTER_STORAGE, JSON.stringify([...shownStatuses]));
+  render();
+}
+
+function renderStatusFilter(counts) {
+  document.querySelectorAll('#status-filter .chip').forEach((chip) => {
+    const status = chip.dataset.status;
+    chip.textContent = `${STATUS_LABEL[status]} ${counts[status]}`;
+    chip.style.setProperty('--chip', STATUS_COLOR[status]);
+    chip.setAttribute('aria-pressed', String(shownStatuses.has(status)));
+  });
+}
+
+document.querySelectorAll('#status-filter .chip').forEach((chip) => {
+  chip.onclick = () => toggleStatus(chip.dataset.status);
+});
+renderStatusFilter({ DETECTED: 0, TEAM_ASSIGNED: 0, EXTRACTED: 0 }); // labels before the first load
 
 function card(v) {
   const li = el('li', `victim ${v.status}`);
