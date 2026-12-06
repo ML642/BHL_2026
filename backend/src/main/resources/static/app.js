@@ -13,6 +13,7 @@ const RESCUER_COLOR = '#1e88e5';
 const STALE_RESCUER_S = 1800; // a fix older than 30 min is drawn faded: the team has probably moved on
 const SHOW_RESCUERS_STORAGE = 'rm.showRescuers';
 const STATUS_FILTER_STORAGE = 'rm.statusFilter';
+const PROFILE_RETRY_MS = 10_000;
 
 const victims = new Map(); // nodeId -> victim
 const links = new Map(); // "from>to" -> link (directed, as reported)
@@ -23,6 +24,7 @@ const rescuers = new Map(); // rescuerId -> {rescuerId, lat, lon, accuracyM, upd
 const rescuerMarkers = new Map(); // rescuerId -> {dot, area}: blue dot plus GPS accuracy circle
 let rescuerLayer = null; // Leaflet layer group, on the map only while the toggle is on
 let showRescuers = localStorage.getItem(SHOW_RESCUERS_STORAGE) !== 'off';
+const profileCache = new Map(); // nodeId -> { version, value, promise }: decrypted profiles, memory only
 let shownStatuses = readStatusFilter(); // side list only: the map and the mesh graph always show everyone
 let map = null;
 let pollTimer = null;
@@ -216,6 +218,7 @@ function render() {
   renderMap();
   renderRescuers();
   renderGraph();
+  renderPeople();
 }
 
 // ---------------------------------------------------------------- status filter (side list)
@@ -259,33 +262,43 @@ function card(v) {
   const tags = el('div', 'tags');
   v.tags.forEach((t) => tags.append(el('span', 'tag', t.replace('_', ' '))));
 
+  li.append(top, tags, el('div', 'meta', describe(v)), cardActions(v, true));
+  li.onclick = (e) => { if (e.target.tagName !== 'BUTTON') focusOnMap(v.nodeId); };
+  return li;
+}
+
+/** Show on map, (Profile,) Assign team, Extracted: shared by the side list and the People tab. */
+function cardActions(v, withProfile) {
   const actions = el('div', 'actions');
+  const show = el('button', 'show', 'Show on map');
+  show.disabled = !map || v.lat === null || v.lon === null;
+  show.title = show.disabled ? 'No position: the victim phone or the rescuer phone had no location fix' : '';
+  show.onclick = () => focusOnMap(v.nodeId);
+  actions.append(show);
+  if (withProfile) {
+    const profile = el('button', 'profile', 'Profile');
+    profile.title = 'Decrypt the profile in this browser with the rescuer key';
+    profile.onclick = () => showProfile(v.nodeId);
+    actions.append(profile);
+  }
   const assign = el('button', 'assign', 'Assign team');
   assign.disabled = v.status !== 'DETECTED';
   assign.onclick = () => setStatus(v.nodeId, 'TEAM_ASSIGNED');
   const extract = el('button', 'extract', 'Extracted');
   extract.disabled = v.status === 'EXTRACTED';
   extract.onclick = () => setStatus(v.nodeId, 'EXTRACTED');
-  const profile = el('button', 'profile', 'Profile');
-  profile.title = 'Decrypt the profile in this browser with the rescuer key';
-  profile.onclick = () => showProfile(v.nodeId);
-  const show = el('button', 'show', 'Show on map');
-  show.disabled = !map || v.lat === null || v.lon === null;
-  show.title = show.disabled ? 'No position: the victim phone or the rescuer phone had no location fix' : '';
-  show.onclick = () => focusOnMap(v.nodeId);
-  actions.append(show, profile, assign, extract);
-
-  li.append(top, tags, el('div', 'meta', describe(v)), actions);
-  li.onclick = (e) => { if (e.target.tagName !== 'BUTTON') focusOnMap(v.nodeId); };
-  return li;
+  actions.append(assign, extract);
+  return actions;
 }
 
 // ---------------------------------------------------------------- victim profile (SPEC §14)
 // HQ serves only the HPKE ciphertext; profile.js opens it here with the rescuer key held in this tab's memory.
 
 function chooseKeyFile() {
-  if (RmProfile.hasKey()) { RmProfile.forget(); showKeyState(); return; }
-  document.getElementById('key-file').click();
+  if (!RmProfile.hasKey()) { document.getElementById('key-file').click(); return; }
+  if (!confirm('Forget the rescuer key? Profiles will be hidden until it is loaded again.')) return;
+  RmProfile.forget();
+  keyChanged();
 }
 
 async function loadKeyFile(file) {
@@ -294,27 +307,60 @@ async function loadKeyFile(file) {
   } catch (e) {
     alert(`Not a usable rescuer key bundle: ${e.message}`);
   }
-  showKeyState();
+  keyChanged();
 }
 
-function showKeyState() {
+/** A new or forgotten key: decrypted profiles no longer apply. */
+function keyChanged() {
+  profileCache.clear();
   const button = document.getElementById('key-load');
   button.classList.toggle('loaded', RmProfile.hasKey());
-  button.textContent = RmProfile.hasKey() ? 'Rescuer key loaded · forget' : 'Load rescuer key';
+  button.textContent = RmProfile.hasKey() ? 'Rescuer key loaded' : 'Load rescuer key';
+  button.title = RmProfile.hasKey()
+    ? 'Click to forget the key'
+    : "Open keys/private/rescuer_bundle.json to read victim profiles. The key stays in this tab's memory and is never uploaded.";
+  renderPeople();
 }
+
+/** Fetches and decrypts one profile: `{ profile }`, or `{ message }` (with `retry` when it may work later). */
+async function fetchProfile(nodeId) {
+  try {
+    const res = await fetch(`/api/victims/${nodeId}/profile`, { headers: { 'X-Api-Key': apiKey() } });
+    if (res.status === 404) return { message: 'No profile uploaded yet (empty profile, or an older rescuer app).', retry: true };
+    if (!res.ok) throw new Error(`http ${res.status}`);
+    return { profile: await RmProfile.decrypt(nodeId, (await res.json()).ciphertext) };
+  } catch (e) {
+    if (e.name === 'OperationError') return { message: 'This key cannot open the profile (another key bundle?).' };
+    return { message: `Error: ${e.message}`, retry: true };
+  }
+}
+
+/**
+ * One fetch per record version: renders run on every live update, so they read `value` synchronously and only a new
+ * version goes to HQ again. A missing profile or an error is asked again at most every PROFILE_RETRY_MS. In memory
+ * only; cleared when the key changes.
+ */
+function cachedProfile(v) {
+  const hit = profileCache.get(v.nodeId);
+  if (hit && hit.version === v.recordVersion && !(hit.retryAt && Date.now() >= hit.retryAt)) return hit;
+  const entry = { version: v.recordVersion, value: hit && hit.version === v.recordVersion ? hit.value : null };
+  entry.promise = fetchProfile(v.nodeId).then((result) => {
+    if (profileCache.get(v.nodeId) !== entry) return result; // key changed meanwhile
+    entry.value = result;
+    if (result.retry) entry.retryAt = Date.now() + PROFILE_RETRY_MS;
+    renderPeople();
+    return result;
+  });
+  profileCache.set(v.nodeId, entry);
+  return entry;
+}
+
+function resultRows(result) { return result.profile ? profileRows(result.profile) : [['', result.message]]; }
 
 async function showProfile(nodeId) {
   if (!RmProfile.hasKey()) { document.getElementById('key-file').click(); return; }
-  let rows;
-  try {
-    const res = await fetch(`/api/victims/${nodeId}/profile`, { headers: { 'X-Api-Key': apiKey() } });
-    if (res.status === 404) rows = [['', 'No profile uploaded yet (empty profile, or an older rescuer app).']];
-    else if (!res.ok) throw new Error(`http ${res.status}`);
-    else rows = profileRows(await RmProfile.decrypt(nodeId, (await res.json()).ciphertext));
-  } catch (e) {
-    rows = [['', e.name === 'OperationError' ? 'This key cannot open the profile (another key bundle?).' : `Error: ${e.message}`]];
-  }
-  openProfileDialog(nodeId, rows);
+  const v = victims.get(nodeId);
+  openProfileDialog(nodeId, resultRows(v ? await cachedProfile(v).promise : await fetchProfile(nodeId)));
 }
 
 function profileRows(p) {
@@ -329,10 +375,51 @@ function profileRows(p) {
   return rows;
 }
 
+function factList(rows) {
+  const dl = el('dl', 'facts');
+  dl.append(...rows.flatMap(([k, v]) => [el('dt', '', k), el('dd', '', v)]));
+  return dl;
+}
+
+// ---------------------------------------------------------------- people tab
+// Every victim as a card with the decrypted profile inline (when the key is loaded). Same status filter as the list.
+
+function renderPeople() {
+  if (view !== 'people') return;
+  const shown = sorted().filter((v) => shownStatuses.has(v.status));
+  document.getElementById('people-hint').hidden = RmProfile.hasKey();
+  document.getElementById('people-empty').hidden = shown.length > 0;
+  document.getElementById('people-list').replaceChildren(...shown.map(personCard));
+}
+
+/** Text nodes only: profile fields are free text typed by the owner. */
+function personCard(v) {
+  const li = el('li', `person ${v.status}`);
+  const top = el('div', 'top');
+  const name = el('span', 'name', '');
+  const status = el('span', 'status', STATUS_LABEL[v.status]);
+  status.style.color = STATUS_COLOR[v.status];
+  top.append(el('span', 'id', shortId(v.nodeId)), name, el('span', 'score', `score ${livePriority(v)}`), status);
+  const tags = el('div', 'tags');
+  v.tags.forEach((t) => tags.append(el('span', 'tag', t.replace('_', ' '))));
+  li.append(top, tags);
+  if (RmProfile.hasKey()) {
+    const result = cachedProfile(v).value;
+    if (!result) li.append(el('p', 'person-note', 'Decrypting…'));
+    else if (!result.profile) li.append(el('p', 'person-note', result.message));
+    else {
+      name.textContent = result.profile.displayName;
+      li.append(factList(profileRows(result.profile).slice(1))); // the name is already in the header
+    }
+  }
+  li.append(el('div', 'meta', describe(v)), cardActions(v, false));
+  return li;
+}
+
 /** Text nodes only: profile fields are free text typed by the owner. */
 function openProfileDialog(nodeId, rows) {
   document.getElementById('profile-title').textContent = `${shortId(nodeId)} · profile`;
-  document.getElementById('profile-body').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', '', k), el('dd', '', v)]));
+  document.getElementById('profile-body').replaceChildren(...factList(rows).childNodes);
   document.getElementById('profile-dialog').showModal();
 }
 
@@ -637,17 +724,26 @@ function renderGraph() {
 
 function showView(next) {
   view = next;
-  document.getElementById('view-map').classList.toggle('active', next === 'map');
-  document.getElementById('view-mesh').classList.toggle('active', next === 'mesh');
-  document.getElementById('map').hidden = next !== 'map';
-  document.getElementById('mesh').hidden = next !== 'mesh';
+  ['map', 'mesh', 'people'].forEach((name) => {
+    document.getElementById(`view-${name}`).classList.toggle('active', next === name);
+    document.getElementById(name).hidden = next !== name;
+  });
   document.getElementById('map-tools').hidden = next !== 'map';
+  // People shows the same victims as the side list, so the list gives way and its status filter moves along.
+  document.querySelector('aside').hidden = next === 'people';
+  const filter = document.getElementById('status-filter');
+  if (next === 'people') document.getElementById('people').prepend(filter);
+  else document.getElementById('list').before(filter);
+  // Plaintext stays in the page only while the People tab is open.
+  if (next !== 'people') document.getElementById('people-list').replaceChildren();
   if (next === 'map' && map) { map.invalidateSize(); fitOnce(); }
   renderGraph();
+  renderPeople();
 }
 
 document.getElementById('view-map').onclick = () => showView('map');
 document.getElementById('view-mesh').onclick = () => showView('mesh');
+document.getElementById('view-people').onclick = () => showView('people');
 
 // ---------------------------------------------------------------- start
 

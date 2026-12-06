@@ -26,6 +26,7 @@
       <div id="views" role="tablist">
         <button id="view-map" class="active" role="tab">Map</button>
         <button id="view-mesh" role="tab">Mesh graph</button>
+        <button id="view-people" role="tab">People</button>
       </div>
       <div id="map"></div>
       <div id="map-tools">
@@ -43,6 +44,11 @@
           <span>line = phones hear each other · label = best RSSI · bright = live mesh · faded = not heard for 10 min, idle or extracted</span>
         </div>
         <p id="mesh-empty">No mesh links yet. A rescuer phone sends them with <b>Sync</b>.</p>
+      </div>
+      <div id="people" hidden>
+        <p id="people-hint">Profiles are encrypted. <b>Load rescuer key</b> (top right) to read them here.</p>
+        <ol id="people-list"></ol>
+        <p id="people-empty" hidden>No victims to show (check the status filter above).</p>
       </div>
     </section>
     <aside>

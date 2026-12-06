@@ -656,7 +656,11 @@ Not pushed over SSE: the dashboard fetches it only when the operator opens a pro
   never in `localStorage`; reloading the page forgets it). `Profile` fetches the ciphertext (§13.7) and opens it in
   `profile.js` with WebCrypto: HPKE base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM, `info` =
   `"RM1" ‖ nodeId`, Tink RAW output (`enc[32] ‖ ct`). The plaintext is shown in a dialog and removed from the page
-  when it closes. Needs a browser with WebCrypto X25519 (Firefox 130+, Chrome 133+, Safari 17+).
+  when it closes. The button shows "Rescuer key loaded"; clicking it again forgets the key after a confirmation.
+- **People** (tab next to the map and graph): every victim as a card, same order and status filter as the side list,
+  with the decrypted profile inline when the key is loaded and the status buttons. The side list is hidden there
+  (same victims) and its status filter moves into the tab. One fetch per record version, kept in memory only and
+  dropped when the key changes; the cards leave the page when another tab is opened. Needs a browser with WebCrypto X25519 (Firefox 130+, Chrome 133+, Safari 17+).
 - **Mesh graph** (tab next to the map): who hears whom over BLE. Nodes: victims (status colour), relays (grey),
   rescuers (blue squares). Both directions of a pair merge into one edge labelled with the best RSSI; a stronger
   signal pulls the nodes closer in a force layout. The live mesh is drawn bright, the rest faded: a node is live while HQ

@@ -57,8 +57,8 @@ public class VictimController {
         if (reports.size() > MAX_VICTIMS || meshLinks.size() > MAX_LINKS) {
             return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(Map.of("error", "too many victims or links"));
         }
+        profiles.sync(reports); // first: a dashboard that sees the victim event may fetch the profile at once
         List<String> stored = victims.sync(reports);
-        profiles.sync(reports);
         int rescuer = rescuers.report(request.rescuerId(), request.sentAt(), request.rescuer()) ? 1 : 0;
         return ResponseEntity.ok(Map.of("accepted", stored.size(), "stored", stored,
                 "acceptedLinks", links.sync(meshLinks), "acceptedRescuer", rescuer));
