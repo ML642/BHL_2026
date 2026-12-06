@@ -92,6 +92,13 @@ class NodeRulesTest {
         assertEquals(AdvInterval.SLOW, sos.advertise)
         assertEquals(ScanProfile.LOW_POWER, sos.scan!!.profile)
         assertTrue(sos.mesh)
+        assertEquals("finder needs fast samples from an SOS phone", AdvInterval.FAST, RadioPlan.of(Mode.SOS, true, null).advertise)
+        assertEquals(AdvInterval.FAST, RadioPlan.of(Mode.RELAY, true, null).advertise)
+        assertEquals(AdvInterval.SLOW, RadioPlan.of(Mode.RELAY, false, null).advertise)
+        assertEquals("rescuer seen in the mesh speeds the beacon up", AdvInterval.FAST, RadioPlan.of(Mode.SOS, false, null, rescuerInMesh = true).advertise)
+        val meshOnly = RadioPlan.of(Mode.BEACON_ONLY, false, null, rescuerInMesh = true)
+        assertEquals(AdvInterval.FAST, meshOnly.advertise)
+        assertFalse("a rescuer in the mesh must not keep BEACON_ONLY's mesh on", meshOnly.mesh)
 
         val quiet = RadioPlan.of(Mode.BEACON_ONLY, false, null)
         assertFalse(quiet.mesh)

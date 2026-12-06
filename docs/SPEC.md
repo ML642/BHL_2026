@@ -65,9 +65,9 @@ rescuer key bundle has been imported (§3).
 | Mode | Beacon | Beacon interval | Mesh gossip | BLE scan |
 |---|---|---|---|---|
 | `IDLE` (0) | off | — | off | off; civilians with auto-relay on: OS-held PendingIntent scan for SOS beacons (§15.4) |
-| `SOS` (1) | on | 1 s | on | `LOW_POWER`, continuous, filtered |
-| `RELAY` (2) | on | 1 s | on | `LOW_POWER`, continuous, filtered |
-| `BEACON_ONLY` (3) | on | 1 s; **100 ms** for 60 s after the last rescuer sighting | off; **on** for 60 s after the last rescuer sighting (D14) | `LOW_POWER`, continuous, filtered |
+| `SOS` (1) | on | 1 s; **100 ms** for 60 s after the last rescuer sighting, or while Nearby sees a rescuer phone (fast finder, §10) | on | `LOW_POWER`, continuous, filtered |
+| `RELAY` (2) | on | 1 s; **100 ms** for 60 s after the last rescuer sighting, or while Nearby sees a rescuer phone | on | `LOW_POWER`, continuous, filtered |
+| `BEACON_ONLY` (3) | on | 1 s; **100 ms** for 60 s after the last rescuer sighting, or while Nearby sees a rescuer phone | off; **on** for 60 s after the last rescuer sighting (D14) | `LOW_POWER`, continuous, filtered |
 | `RESCUER` (4) | on | 250 ms | on | `BALANCED` (list) / `LOW_LATENCY` (finder) |
 
 Transitions (owned by `ModeController`):
@@ -445,6 +445,9 @@ dataHash = SHA-256(input)[0..4)
   Expect up to ~10 s before the speed-up, because the target scans in `LOW_POWER`.
 - Scan with `SCAN_MODE_LOW_LATENCY`, `CALLBACK_TYPE_ALL_MATCHES`, filter on magic + target `nodeId`.
   Start the scan once when the screen opens; never restart it in a loop.
+- The screen shows the target's packets per second (last 5 s), so a starved radio is visible: a 100-ms beacon
+  should give several per second. "Signal lost" only after 20 s without a packet: some phones pass one packet
+  every few seconds.
 - Signal pipeline:
   1. `m` = median of the last 5 RSSI samples
   2. `s = 0.3·m + 0.7·s_prev` (EMA)

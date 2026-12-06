@@ -91,12 +91,16 @@ fun FinderScreen(
     var sweep by remember(target) { mutableStateOf<DirectionSweep?>(null) }
     var sweepCovered by remember(target) { mutableIntStateOf(0) }
     var direction by remember(target) { mutableStateOf<SweepResult?>(null) }
+    // Beacon packets per second from the target: shows at a glance whether the radio keeps up (100-ms beacon ≈ 10/s).
+    val arrivals = remember(target) { ArrayDeque<Long>() }
+    var packetsPerSecond by remember(target) { mutableStateOf(0.0) }
 
     LaunchedEffect(target) {
         sightings.filter { it.beacon.nodeId == target }.collect { s ->
             reading = filter.add(s.rssi, s.elapsedMs)
             lastRssi = s.rssi
             lastHeardMs = System.currentTimeMillis()
+            arrivals.addLast(lastHeardMs)
             val active = sweep
             val heading = compass.heading.value
             if (active != null && heading != null) {
@@ -113,6 +117,8 @@ fun FinderScreen(
         while (true) {
             delay(1_000)
             nowMs = System.currentTimeMillis()
+            while (arrivals.isNotEmpty() && nowMs - arrivals.first() > RATE_WINDOW_MS) arrivals.removeFirst()
+            packetsPerSecond = arrivals.size * 1000.0 / RATE_WINDOW_MS
         }
     }
     Beeper(reading?.heat?.takeIf { nowMs - lastHeardMs < SIGNAL_LOST_MS })
@@ -153,6 +159,12 @@ fun FinderScreen(
                                 color = Palette.OnRedMuted,
                             )
                         }
+                        Text(
+                            "%.1f pkt/s".format(packetsPerSecond),
+                            style = Numeric,
+                            fontSize = 16.sp,
+                            color = Palette.OnRedMuted,
+                        )
                     }
                 }
                 DirectionPanel(
@@ -300,4 +312,6 @@ private fun trendText(trend: Trend) = when (trend) {
     Trend.STEADY -> "Steady"
 }
 
-private const val SIGNAL_LOST_MS = 8_000L
+/** Some phones pass only one beacon packet every few seconds (field test 2026-12-06), so 8 s flickered "lost". */
+private const val SIGNAL_LOST_MS = 20_000L
+private const val RATE_WINDOW_MS = 5_000L

@@ -18,7 +18,7 @@ enum class AdvInterval(val value: Int) {
     /** 250 ms: RESCUER. */
     MEDIUM(AdvertisingSetParameters.INTERVAL_MEDIUM),
 
-    /** 100 ms: BEACON_ONLY for 60 s after the last rescuer sighting. */
+    /** 100 ms: SOS, RELAY and BEACON_ONLY for 60 s after the last rescuer sighting (fast hot/cold finder). */
     FAST(AdvertisingSetParameters.INTERVAL_LOW),
 }
 

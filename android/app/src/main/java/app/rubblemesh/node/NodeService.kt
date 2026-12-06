@@ -20,6 +20,7 @@ import app.rubblemesh.RubbleMeshApp
 import app.rubblemesh.ble.BeaconAdvertiser
 import app.rubblemesh.ble.BeaconScanner
 import app.rubblemesh.mesh.GossipEngine
+import app.rubblemesh.mesh.LinkState
 import app.rubblemesh.mesh.NearbyTransport
 import app.rubblemesh.mesh.PeerPolicy
 import app.rubblemesh.protocol.Bytes
@@ -133,7 +134,12 @@ class NodeService : Service() {
         val mode = state.map { it.mode }.distinctUntilChanged()
 
         // Radios follow the mode, the rescuer-nearby window and the finder target.
-        combine(mode, rescuerNearby, graph.finderTarget) { m, nearby, target -> m to RadioPlan.of(m, nearby, target) }
+        val rescuerInMesh = transport.peerViews
+            .map { peers -> peers.any { it.mode == Mode.RESCUER && (it.inRange || it.link == LinkState.CONNECTED) } }
+            .distinctUntilChanged()
+        combine(mode, rescuerNearby, graph.finderTarget, rescuerInMesh) { m, nearby, target, inMesh ->
+            m to RadioPlan.of(m, nearby, target, inMesh)
+        }
             .onEach { (m, next) -> applyPlan(m, next) }
             .launchIn(scope)
 
