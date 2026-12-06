@@ -13,6 +13,7 @@ import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+import com.google.android.gms.nearby.connection.ConnectionOptions
 import com.google.android.gms.nearby.connection.ConnectionResolution
 import com.google.android.gms.nearby.connection.ConnectionsClient
 import com.google.android.gms.nearby.connection.ConnectionsStatusCodes
@@ -40,9 +41,11 @@ data class PeerView(
 /**
  * Nearby Connections adapter for the gossip layer (SPEC §9), grown from the field-tested spike-mesh `MeshNode`.
  *
- * - Advertises and discovers at once with [Strategy.P2P_CLUSTER]; endpointInfo is the 10-byte [EndpointInfo].
+ * - Advertises and discovers at full power with [Strategy.P2P_CLUSTER], but calls over BLE only ([BLE_ONLY]);
+ *   endpointInfo is the 10-byte [EndpointInfo].
  * - Peers are keyed by [NodeId], never by endpointId: one phone can show up under several endpointIds.
  * - Connection rules come from [PeerPolicy]: tie-break, 20 s fallback, backoff, at most 3 links, allow-list.
+ * - One outgoing call at a time; when the slots are full, an incoming call replaces our own pending call.
  * - Frames that arrive before our own onConnectionResult are buffered, not dropped (SPEC §9.5), up to
  *   [MAX_EARLY_FRAMES]; a peer that sends more before the link is up is dropped.
  * - Every sent frame is tracked until Nearby reports its transfer; a failed one is reported to the gossip layer,
@@ -68,6 +71,8 @@ class NearbyTransport(
         var mode: Mode? = null
         var linkEndpointId: String? = null
         var link = LinkState.NONE
+        /** CONNECTING because we called requestConnection (not because the peer called us). */
+        var calling = false
         var seenSince = 0L
         var linkStartedAt = 0L
         var lastActivityAt = 0L
@@ -78,7 +83,7 @@ class NearbyTransport(
         val earlyFrames = ArrayList<ByteArray>()
     }
 
-    private class PendingSend(val endpointId: String, val onFailure: () -> Unit)
+    private class PendingSend(val endpointId: String, val onFailure: () -> Unit, val onDelivered: () -> Unit)
 
     private val main = Handler(Looper.getMainLooper())
     private val client: ConnectionsClient = Nearby.getConnectionsClient(context.applicationContext)
@@ -187,7 +192,15 @@ class NearbyTransport(
             if (endpoint.nodeId == self) return
             endpointToNode[endpointId] = endpoint.nodeId
             val peer = peers.getOrPut(endpoint.nodeId) { Peer(endpoint.nodeId) }
-            if (peer.discoveredEndpointId == null) peer.seenSince = now()
+            val previous = peer.discoveredEndpointId
+            if (previous == null) {
+                peer.seenSince = now()
+            } else if (previous != endpointId && peer.link == LinkState.NONE) {
+                // A new endpointId: the phone restarted its radio (e.g. left SOS and came back). The backoff earned
+                // by failed calls to its old endpointId must not delay calls to the new one.
+                peer.failures = 0
+                peer.retryAt = 0
+            }
             peer.discoveredEndpointId = endpointId
             peer.mode = endpoint.mode
             log("found ${endpoint.nodeId.shortId} (${endpoint.mode.name.lowercase()})")
@@ -211,6 +224,9 @@ class NearbyTransport(
         val peer = peers[node] ?: return
         val endpointId = peer.discoveredEndpointId ?: return
         if (!running || peer.link != LinkState.NONE || !allowed(node)) return
+        // One outgoing call at a time: parallel calls hang until the timeout and keep the radio too busy to answer
+        // calls from others. The next one starts when this one ends (endLink / onConnectionResult run evaluateAll).
+        if (peers.values.any { it.calling }) return
         if (activeLinkCount() >= policy.maxLinks && !rotateFor(node)) return
 
         val waitUntil = policy.initiateAt(self, node, peer.seenSince, peer.retryAt)
@@ -246,12 +262,13 @@ class NearbyTransport(
 
     private fun requestConnection(peer: Peer, endpointId: String, fallback: Boolean) {
         beginLink(peer, endpointId)
+        peer.calling = true
         log("→ request ${peer.nodeId.shortId}" + if (fallback) " (fallback)" else "")
-        client.requestConnection(EndpointInfo(self, mode).encode(), endpointId, lifecycleCallback)
+        client.requestConnection(EndpointInfo(self, mode).encode(), endpointId, lifecycleCallback, BLE_ONLY)
             .addOnFailureListener { e ->
                 if (statusCode(e) == ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) {
                     // Nearby still holds a stale link for this endpoint while our bookkeeping does not: reset it now
-                    // instead of letting the peer sit in CONNECTING for 30 s.
+                    // instead of letting the peer sit in CONNECTING until the timeout.
                     log("✗ requestConnection ${peer.nodeId.shortId}: already connected, resetting")
                     client.disconnectFromEndpoint(endpointId)
                 } else {
@@ -274,8 +291,12 @@ class NearbyTransport(
             val peer = peers.getOrPut(node) { Peer(node).apply { seenSince = now() } }
             peer.mode = endpoint.mode
             if (info.isIncomingConnection) {
+                if (peer.link == LinkState.CONNECTING && peer.linkEndpointId != endpointId) {
+                    // Our call went to the endpoint the peer had before restarting its radio; its live call wins.
+                    cancelCall(peer, "${node.shortId} is calling from a new endpoint")
+                }
                 if (allowed(node) && peer.link == LinkState.NONE && activeLinkCount() >= policy.maxLinks) {
-                    rotateFor(node)
+                    makeRoomFor(node)
                 }
                 val reason = policy.incomingRejectReason(allowed(node), peer.link != LinkState.NONE, activeLinkCount())
                 if (reason != null) {
@@ -308,6 +329,7 @@ class NearbyTransport(
             val peer = peerForLink(endpointId) ?: return
             if (resolution.status.isSuccess) {
                 peer.link = LinkState.CONNECTED
+                peer.calling = false
                 peer.failures = 0
                 peer.retryAt = 0
                 peer.lastActivityAt = now()
@@ -315,6 +337,7 @@ class NearbyTransport(
                 listener.onLinkUp(peer.nodeId, senderFor(peer, endpointId))
                 peer.earlyFrames.forEach { listener.onFrame(peer.nodeId, it) }
                 peer.earlyFrames.clear()
+                evaluateAll() // the outgoing-call slot is free again
                 publish()
             } else {
                 log("✗ link ${peer.nodeId.shortId}: ${statusName(resolution.status.statusCode)}")
@@ -330,11 +353,11 @@ class NearbyTransport(
     }
 
     private fun senderFor(peer: Peer, endpointId: String) = object : FrameSender {
-        override fun send(frame: ByteArray, onFailure: () -> Unit) {
+        override fun send(frame: ByteArray, onFailure: () -> Unit, onDelivered: () -> Unit) {
             if (peer.linkEndpointId != endpointId) return
             peer.lastActivityAt = now()
             val payload = Payload.fromBytes(frame)
-            pendingSends[payload.id] = PendingSend(endpointId, onFailure)
+            pendingSends[payload.id] = PendingSend(endpointId, onFailure, onDelivered)
             client.sendPayload(endpointId, payload)
                 .addOnFailureListener {
                     logFailure("send to ${peer.nodeId.shortId}", it)
@@ -352,6 +375,7 @@ class NearbyTransport(
     /** Called once per outgoing payload: success resets the failure streak, failure reports the lost frame. */
     private fun onSendResult(payloadId: Long, success: Boolean) {
         val pending = pendingSends.remove(payloadId) ?: return
+        if (success) pending.onDelivered() // the peer has it, even if the link dropped since
         val peer = peerForLink(pending.endpointId) ?: return
         if (success) {
             peer.sendFailures = 0
@@ -422,6 +446,7 @@ class NearbyTransport(
         if (peer.link == LinkState.CONNECTED) listener.onLinkDown(peer.nodeId)
         peer.linkEndpointId?.let(::forgetSends)
         peer.link = LinkState.NONE
+        peer.calling = false
         peer.linkEndpointId = null
         peer.sendFailures = 0
         peer.earlyFrames.clear()
@@ -433,12 +458,39 @@ class NearbyTransport(
         publish()
     }
 
+    /**
+     * All slots are taken and [caller] is calling us. A peer that reaches us is worth more than our own pending call,
+     * which often hangs until the timeout: that call goes first, then a quiet link (SPEC §9.5).
+     */
+    private fun makeRoomFor(caller: NodeId) {
+        val pending = peers.values.firstOrNull { it.calling }
+        if (pending != null) cancelCall(pending, "${caller.shortId} is calling us") else rotateFor(caller)
+    }
+
+    /**
+     * Abandons a link still in its handshake without counting a failure, because an incoming call takes its place.
+     * Does not run evaluateAll: that could start a new call into the slot just freed for the caller.
+     */
+    private fun cancelCall(peer: Peer, reason: String) {
+        log("cancel pending link to ${peer.nodeId.shortId}: $reason")
+        peer.linkEndpointId?.let {
+            client.disconnectFromEndpoint(it)
+            forgetSends(it)
+        }
+        peer.link = LinkState.NONE
+        peer.calling = false
+        peer.linkEndpointId = null
+        peer.earlyFrames.clear()
+        peer.retryAt = now() + policy.retryDelay(0)
+    }
+
     /** disconnectFromEndpoint does not call our onDisconnected, so the link is closed here. */
     private fun disconnect(peer: Peer) {
         peer.linkEndpointId?.let(client::disconnectFromEndpoint)
         if (peer.link == LinkState.CONNECTED) listener.onLinkDown(peer.nodeId)
         peer.linkEndpointId?.let(::forgetSends)
         peer.link = LinkState.NONE
+        peer.calling = false
         peer.linkEndpointId = null
         peer.sendFailures = 0
         peer.earlyFrames.clear()
@@ -488,11 +540,25 @@ class NearbyTransport(
     private fun now() = SystemClock.elapsedRealtime()
 
     private companion object {
-        const val CONNECT_TIMEOUT_MS = 30_000L
+        /**
+         * Field logs: links that work come up in under a second; a call that does not hangs until we give up, and
+         * while it hangs no other call can go out. 15 s leaves room for a slow Bluetooth handshake.
+         */
+        const val CONNECT_TIMEOUT_MS = 15_000L
         const val ROTATE_RECHECK_MS = 30_000L
         const val RADIO_RETRY_MS = 5_000L
         const val MAX_EARLY_FRAMES = 64
         const val MAX_SEND_FAILURES = 3
+
+        /**
+         * Low power = call over BLE only (SPEC §9.5). Over Bluetooth Classic, Nearby opens an encrypted RFCOMM socket
+         * and Android asks both owners to confirm pairing; the call hangs until someone taps "Pair" (field logs).
+         * Nobody does that in the rubble, and our frames are small enough for BLE. An endpoint heard only over Wi-Fi
+         * LAN has no BLE route yet: the call fails at once and the backoff retries it.
+         * Advertising and discovery stay at full power: with setLowPower Nearby advertises at low TX power and scans
+         * in low-power mode, and two phones side by side did not find each other in 20 s (field logs).
+         */
+        val BLE_ONLY: ConnectionOptions = ConnectionOptions.Builder().setLowPower(true).build()
 
         val IGNORABLE_STATUS = setOf(
             ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING,

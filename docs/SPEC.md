@@ -85,9 +85,14 @@ any civilian mode ──"I'm rescued" (hold 2 s)──▶ IDLE
 - Entering `SOS` sets `createdAt = now` (unix s) and captures position once (§5).
 - Leaving `IDLE` starts the foreground service `NodeService`; returning to `IDLE` stops it.
 - Returning to `IDLE` (cancel, "I'm rescued", relay stopped) first **retires** the own record: if it is not `IDLE`
-  yet, the node signs a final record with mode `IDLE`, `createdAt = 0` and no profile, keeps the mesh up for 15 s
-  to gossip it, then stops. Without it a cancelled or finished SOS would stay in every store as a phantom victim
-  and block other nodes' `BEACON_ONLY` (§8.3). Beacon and scan stop at once.
+  yet, the node signs a final record with mode `IDLE`, `createdAt = 0` and no profile, keeps the mesh up until a
+  peer has it (the radio confirmed a frame carrying it, or a peer's `INVENTORY` lists it), at most 60 s, then stops.
+  A fixed window is not enough: a link that died unnoticed (Nearby notices after ~30 s) swallows the record.
+  Without it a cancelled or finished SOS would stay in every store as a phantom victim and block other nodes'
+  `BEACON_ONLY` (§8.3). Beacon and scan stop at once.
+- The rescuer list shows, for a victim not heard over BLE right now, how many minutes have passed since its newest
+  sign (last beacon heard, or its last signed record's `version`); red after 5 min. A lost final record cannot be
+  ruled out, so old news must look old.
 
 ---
 
@@ -408,7 +413,19 @@ dataHash = SHA-256(input)[0..4)
   already connected or connecting.
 - **Retries:** if `requestConnection` fails or a connection drops, retry with backoff 3 s, 6 s, 9 s … capped at
   30 s, for as long as the endpoint stays discovered. Reset the counter on success; cancel pending retries in
-  `onEndpointLost`.
+  `onEndpointLost`. A peer found under a new `endpointId` (it restarted its radio) starts again with no backoff.
+- **Call over BLE only** (`ConnectionOptions.setLowPower(true)`), with no fallback: over Bluetooth Classic, Nearby
+  opens an encrypted RFCOMM socket and Android shows a pairing dialog on both phones; the call hangs until someone
+  taps "Pair". A BLE connection needs no pairing; our frames are small enough for BLE throughput. An endpoint heard
+  only over Wi-Fi LAN (gone stale when Wi-Fi dropped) has no BLE route: the call fails at once and backs off.
+  Advertising and discovery stay at full power: their `setLowPower` also lowers TX power and the scan duty cycle,
+  and phones side by side did not find each other in 20 s.
+- **One outgoing call at a time, 15 s timeout:** a `requestConnection` that does not connect does not fail by itself;
+  it hangs until cancelled, and parallel calls hang together while the phone stops answering others. Links that work
+  come up in under a second.
+- **Incoming calls win:** when all slots are taken and a peer calls us, our own pending call is cancelled (not counted
+  as a failure) to make room, before a quiet link is rotated out. A call from a peer we are calling under an older
+  `endpointId` also replaces that call.
 - **Idempotent start:** `STATUS_ALREADY_ADVERTISING`, `STATUS_ALREADY_DISCOVERING` and
   `STATUS_ALREADY_CONNECTED_TO_ENDPOINT` are not errors. Ignore them. Any other failure of `startAdvertising` or
   `startDiscovery` is retried every 5 s while the mesh runs.

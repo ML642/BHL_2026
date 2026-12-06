@@ -146,6 +146,6 @@ class MeshGraphTest {
         tags = emptyList(), profile = name?.let { ProfileV1.builder().displayName(it).build() }, hasProfile = name != null,
         floor = null, dhDm = 0, position = null, accuracyM = null, distanceM = null, bearingDeg = null, battery = 50,
         mode = mode, minutesSinceTrigger = 0, via = null, downloaded = false, lastRssi = null,
-        autoRelay = false, observedAt = 0,
+        autoRelay = false, observedAt = 0, minutesSinceUpdate = 0,
     )
 }

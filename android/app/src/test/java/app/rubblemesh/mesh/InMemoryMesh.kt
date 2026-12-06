@@ -24,7 +24,13 @@ class InMemoryMesh {
     var framesDelivered = 0
         private set
 
-    private class Delivery(val from: SimNode, val to: SimNode, val bytes: ByteArray, val onFailure: () -> Unit)
+    private class Delivery(
+        val from: SimNode,
+        val to: SimNode,
+        val bytes: ByteArray,
+        val onFailure: () -> Unit,
+        val onDelivered: () -> Unit,
+    )
 
     private val queue = ArrayDeque<Delivery>()
     private val links = HashSet<Set<SimNode>>()
@@ -54,7 +60,7 @@ class InMemoryMesh {
     fun duplicateEndpoint(a: SimNode, b: SimNode): FrameCounter {
         val counter = FrameCounter()
         a.engine.onLinkUp(b.id, object : FrameSender {
-            override fun send(frame: ByteArray, onFailure: () -> Unit) {
+            override fun send(frame: ByteArray, onFailure: () -> Unit, onDelivered: () -> Unit) {
                 counter.count++
             }
 
@@ -93,6 +99,7 @@ class InMemoryMesh {
                 continue
             }
             d.to.engine.onFrame(d.from.id, d.bytes)
+            d.onDelivered()
             delivered++
             framesDelivered++
             check(delivered <= maxFrames) { "mesh did not converge: frames keep flowing" }
@@ -111,8 +118,8 @@ class InMemoryMesh {
     }
 
     private fun sender(from: SimNode, to: SimNode) = object : FrameSender {
-        override fun send(frame: ByteArray, onFailure: () -> Unit) {
-            queue.addLast(Delivery(from, to, frame, onFailure))
+        override fun send(frame: ByteArray, onFailure: () -> Unit, onDelivered: () -> Unit) {
+            queue.addLast(Delivery(from, to, frame, onFailure, onDelivered))
         }
 
         override fun close() = unlink(from, to)

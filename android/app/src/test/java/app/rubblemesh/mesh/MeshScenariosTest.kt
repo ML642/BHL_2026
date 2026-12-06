@@ -84,6 +84,21 @@ class MeshScenariosTest {
     }
 
     @Test
+    fun leavingNodeLearnsWhenAPeerHasItsFinalRecord() {
+        mesh.link(a, b)
+        a.sos()
+        mesh.loseNextFrameSilently(a, b) // the link died unnoticed: the final record goes nowhere
+        a.rescued()
+        val finalVersion = a.store.record(a.id)!!.record.version
+        assertTrue("not delivered yet", a.engine.ownRecordDelivered.value < finalVersion)
+
+        mesh.unlink(a, b)
+        mesh.link(a, b) // reconnect: the inventory exchange carries it
+        assertFalse(b.store.record(a.id)!!.record.isSos)
+        assertEquals(finalVersion, a.engine.ownRecordDelivered.value)
+    }
+
+    @Test
     fun forgedRecordDoesNotHideTheRealOneFromThatPeer() {
         mesh.link(a, b)
         val beacon = Beacon.builder(a.id, Mode.RELAY).build()

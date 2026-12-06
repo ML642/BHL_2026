@@ -36,7 +36,7 @@ data class BeaconSighting(
 
 /**
  * One continuous, always-filtered BLE scan for beacons (SPEC §4.3). Changing the plan restarts the scan, but never
- * more than 4 times in 30 s: Android silently blocks apps that start scans more often.
+ * more than 4 times in 30 s across all instances: Android silently blocks apps that start scans more often.
  * Call from the main thread.
  */
 @SuppressLint("MissingPermission") // NodeService only runs after the readiness checks granted BLUETOOTH_SCAN
@@ -47,7 +47,6 @@ class BeaconScanner(
 ) {
     private val bluetooth = context.getSystemService(BluetoothManager::class.java)?.adapter
     private val main = Handler(Looper.getMainLooper())
-    private val startTimes = ArrayDeque<Long>()
     private var running: ScanPlan? = null
     private var wanted: ScanPlan? = null
     private var restartPosted = false
@@ -130,7 +129,9 @@ class BeaconScanner(
 
         override fun onScanFailed(errorCode: Int) {
             log("✗ scan failed: $errorCode")
-            if (errorCode == SCAN_FAILED_ALREADY_STARTED) return // our scan is still running
+            // ALREADY_STARTED does not prove our scan runs: after a Bluetooth restart the stack reported it with no
+            // scan of ours registered, and the node stayed deaf (field logs). Stop it for sure and start again.
+            if (errorCode == SCAN_FAILED_ALREADY_STARTED) runCatching { bluetooth?.bluetoothLeScanner?.stopScan(this) }
             running = null
             if (!retryPosted) {
                 retryPosted = true
@@ -140,6 +141,11 @@ class BeaconScanner(
     }
 
     private companion object {
+        /**
+         * Scan starts in the last 30 s, for the whole process: Android counts per app, and NodeService makes a new
+         * scanner each time it starts (SOS → I'm rescued → SOS), so a per-instance history would let it exceed the limit.
+         */
+        val startTimes = ArrayDeque<Long>()
         const val WINDOW_MS = 30_000L
         const val MAX_STARTS_PER_WINDOW = 4
         const val RETRY_MS = 10_000L

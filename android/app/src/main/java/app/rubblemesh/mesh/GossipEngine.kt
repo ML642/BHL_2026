@@ -12,11 +12,17 @@ import app.rubblemesh.protocol.Mode
 import app.rubblemesh.protocol.NodeId
 import app.rubblemesh.protocol.NodeRecord
 import app.rubblemesh.protocol.Protocol
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** One open link to one peer. Implemented by the radio (Nearby) or by the in-memory test mesh. */
 interface FrameSender {
-    /** [onFailure] runs on the engine's thread when the radio reports that the frame did not reach the peer. */
-    fun send(frame: ByteArray, onFailure: () -> Unit)
+    /**
+     * [onFailure] runs on the engine's thread when the radio reports that the frame did not reach the peer,
+     * [onDelivered] when it reports that the frame did.
+     */
+    fun send(frame: ByteArray, onFailure: () -> Unit, onDelivered: () -> Unit = {})
 
     /** Drops the link, e.g. to a peer that keeps sending frames that fail validation. */
     fun close()
@@ -75,6 +81,14 @@ class GossipEngine(
     private val sessions = LinkedHashMap<NodeId, Session>()
     private var receivingFrom: NodeId? = null
 
+    private val _ownRecordDelivered = MutableStateFlow(0L)
+
+    /**
+     * Highest version of this node's own record that some peer is known to hold: the radio confirmed a frame carrying
+     * it, or the peer's INVENTORY listed it. Lets a node leaving the mesh wait until its final record is out (SPEC §2).
+     */
+    val ownRecordDelivered: StateFlow<Long> = _ownRecordDelivered.asStateFlow()
+
     val sessionInfo: List<SessionInfo>
         get() = sessions.values.map {
             SessionInfo(it.peer, it.peerMode, it.peerRecords != null, it.framesSent, it.framesReceived)
@@ -90,7 +104,7 @@ class GossipEngine(
 
     /** Without our INVENTORY the peer never pushes anything to us, so a lost one is sent again. */
     private fun sendInventory(session: Session) {
-        send(session, store.inventory()) { retry(session) { sendInventory(session) } }
+        send(session, store.inventory(), onLost = { retry(session) { sendInventory(session) } })
     }
 
     override fun onLinkDown(peer: NodeId) {
@@ -133,6 +147,7 @@ class GossipEngine(
     private fun onInventory(session: Session, inventory: GossipFrame.Inventory) {
         session.peerRecords = inventory.records.associateTo(HashMap()) { it.nodeId to it.version }
         session.peerCommands += inventory.commands
+        inventory.records.firstOrNull { it.nodeId == self }?.let { noteOwnDelivered(it.version) }
         val sent = pushMissing(session)
         send(session, GossipFrame.Done())
         if (sent > 0) log("→ ${session.peer.shortId}: synced $sent item(s)")
@@ -211,13 +226,13 @@ class GossipEngine(
         GossipFrame.recordFrames(records.map { it.bytes }).forEach { frame ->
             val batch = records.subList(next, next + frame.records.size)
             next += frame.records.size
-            send(session, frame) { onRecordsLost(session, batch) }
+            send(session, frame, onLost = { onRecordsLost(session, batch) }, onDelivered = { onRecordsDelivered(batch) })
         }
         next = 0
         GossipFrame.commandFrames(commands.map { it.bytes }).forEach { frame ->
             val batch = commands.subList(next, next + frame.commands.size)
             next += frame.commands.size
-            send(session, frame) { onCommandsLost(session, batch) }
+            send(session, frame, onLost = { onCommandsLost(session, batch) })
         }
         records.forEach { markPeerHas(session, it.record.nodeId, it.record.version) }
         commands.forEach { session.peerCommands += it.command.id }
@@ -229,6 +244,14 @@ class GossipEngine(
         val known = session.peerRecords ?: return
         lost.forEach { if (known[it.record.nodeId] == it.record.version) known.remove(it.record.nodeId) }
         retry(session) { pushMissing(session) }
+    }
+
+    private fun onRecordsDelivered(batch: List<StoredRecord>) {
+        batch.firstOrNull { it.record.nodeId == self }?.let { noteOwnDelivered(it.record.version) }
+    }
+
+    private fun noteOwnDelivered(version: Long) {
+        if (version > _ownRecordDelivered.value) _ownRecordDelivered.value = version
     }
 
     private fun onCommandsLost(session: Session, lost: List<StoredCommand>) {
@@ -258,10 +281,15 @@ class GossipEngine(
         if ((known[node] ?: Long.MIN_VALUE) < version) known[node] = version
     }
 
-    private fun send(session: Session, frame: GossipFrame, onLost: () -> Unit = {}) {
+    private fun send(session: Session, frame: GossipFrame, onLost: () -> Unit = {}, onDelivered: () -> Unit = {}) {
         session.framesSent++
-        // Only the session that sent the frame may react: after a reconnect a new session starts from inventories.
-        session.sender.send(frame.encode()) { if (sessions[session.peer] === session) onLost() }
+        session.sender.send(
+            frame.encode(),
+            // Only the session that sent the frame may react: after a reconnect a new session starts from inventories.
+            onFailure = { if (sessions[session.peer] === session) onLost() },
+            // A delivery is a fact whatever happened to the session since.
+            onDelivered = onDelivered,
+        )
     }
 
     private companion object {

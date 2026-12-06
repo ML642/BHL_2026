@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
@@ -45,6 +46,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Foreground service that owns every radio (SPEC §9.5, §15.1): Nearby gossip, BLE beacon and BLE scan.
@@ -203,7 +205,8 @@ class NodeService : Service() {
 
     /**
      * Back to IDLE: beacon and scan stop at once, but a live own record is first replaced by a final IDLE one and
-     * the mesh stays up for [RETIRE_LINGER_MS] to carry it out, so no phantom SOS stays behind (SPEC §2).
+     * the mesh stays up until a peer has it, at most [RETIRE_MAX_LINGER_MS], so no phantom SOS stays behind
+     * (SPEC §2). A fixed window was not enough: a link that had died unnoticed swallowed the final record.
      */
     private fun retire() {
         if (retireJob != null) return
@@ -216,10 +219,14 @@ class NodeService : Service() {
             stopSelf()
             return
         }
-        EventLog.add("leaving the mesh: told peers this node is no longer in SOS")
+        val finalVersion = graph.store.record(graph.self)?.record?.version ?: 0L
+        EventLog.add("leaving the mesh: telling peers this node is no longer in SOS")
         if (!transport.isRunning) transport.start(Mode.IDLE)
         retireJob = scope.launch {
-            delay(RETIRE_LINGER_MS)
+            val delivered = withTimeoutOrNull(RETIRE_MAX_LINGER_MS) {
+                engine.ownRecordDelivered.first { it >= finalVersion }
+            } != null
+            EventLog.add(if (delivered) "a peer has our final record: leaving" else "✗ no peer took our final record in 60 s")
             stopSelf()
         }
     }
@@ -326,7 +333,7 @@ class NodeService : Service() {
         private const val NEIGHBOUR_DEBOUNCE_MS = 10_000L
         private const val RESCUER_WINDOW_MS = 60_000L
         private const val BEACON_ONLY_LINGER_MS = 1_500L
-        private const val RETIRE_LINGER_MS = 15_000L
+        private const val RETIRE_MAX_LINGER_MS = 60_000L
         private val PUBLISHING_MODES = setOf(Mode.SOS, Mode.RELAY, Mode.BEACON_ONLY)
     }
 }

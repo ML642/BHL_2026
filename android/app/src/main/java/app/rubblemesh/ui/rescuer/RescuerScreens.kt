@@ -211,6 +211,7 @@ private fun VictimCard(
             fontSize = 16.sp,
             color = Palette.Muted,
         )
+        LastUpdate(v)
         Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // "Downloaded" is the longest label: a wider button keeps it on one line.
             BigButton("Downloaded", ButtonKind.Secondary, Modifier.weight(1.6f), enabled = !v.downloaded, height = 56.dp, fontSize = 17.sp) {
@@ -221,6 +222,25 @@ private fun VictimCard(
         }
     }
 }
+
+/**
+ * Not heard over BLE right now: say how old the newest news from this phone is. A victim whose "no longer in SOS"
+ * never arrived stays listed, so old news turns red after [STALE_MINUTES].
+ */
+@Composable
+private fun LastUpdate(v: VictimItem) {
+    if (v.lastRssi != null) return
+    val minutes = v.minutesSinceUpdate
+    val stale = minutes >= STALE_MINUTES
+    Text(
+        if (minutes < 1) "Updated just now" else "No news for $minutes min",
+        fontSize = 16.sp,
+        fontWeight = if (stale) FontWeight.Bold else FontWeight.Normal,
+        color = if (stale) Palette.Red else Palette.Muted,
+    )
+}
+
+private const val STALE_MINUTES = 5
 
 @Composable
 private fun Score(score: Int) {

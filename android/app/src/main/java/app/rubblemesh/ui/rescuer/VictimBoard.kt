@@ -8,6 +8,7 @@ import app.rubblemesh.data.StoredRecord
 import app.rubblemesh.protocol.Beacon
 import app.rubblemesh.protocol.Mode
 import app.rubblemesh.protocol.NodeId
+import app.rubblemesh.protocol.NodeRecord
 import app.rubblemesh.protocol.Position
 import app.rubblemesh.protocol.Priority
 import app.rubblemesh.protocol.ProfileV1
@@ -43,6 +44,12 @@ data class VictimItem(
     val autoRelay: Boolean,
     /** Unix s of a live BLE sighting (last minute), else of the record arrival. */
     val observedAt: Long,
+    /**
+     * Minutes since the newest sign from this phone: its last beacon heard here or its last signed record, whichever
+     * is later. A record that never arrives (a lost "no longer in SOS") leaves a victim on the list; this shows how
+     * old that news is.
+     */
+    val minutesSinceUpdate: Int,
 )
 
 /** Builds the prioritized victim list from gossip records, commands and live BLE sightings. */
@@ -107,7 +114,14 @@ class VictimBoard(private val store: NodeStore, private val keys: RescuerKeys) {
             lastRssi = sighting?.rssi,
             autoRelay = !record.isSos && (sighting?.beacon ?: beacon).isAutoRelay,
             observedAt = (sighting?.wallMs ?: stored.receivedAt) / 1000,
+            minutesSinceUpdate = minutesSinceUpdate(record, heard?.takeIf { !retired }, now),
         )
+    }
+
+    /** [record].version is the owner's unix ms of signing; clamped so a phone with a fast clock reads as "now". */
+    private fun minutesSinceUpdate(record: NodeRecord, heard: BeaconSighting?, now: Long): Int {
+        val lastSign = maxOf(minOf(record.version / 1000, now), (heard?.wallMs ?: 0L) / 1000)
+        return ((now - lastSign) / 60).toInt()
     }
 
     /** Caches one decrypted version per node; nothing is cached while the key bundle is missing. */
